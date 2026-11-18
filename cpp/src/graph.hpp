@@ -50,6 +50,6 @@ TemporalGraph build_graph(const EdgeList& edges, bool reorder_by_degree);
 
 // The same adjacency seen with edge directions and the arrow of time reversed.
 // Running a forward motif sweep on it computes the mirror-image motif.
-Adjacency time_reversed(const Adjacency& adjacency);
+Adjacency time_reversed(const Adjacency& adjacency, unsigned num_threads);
 
 }  // namespace cyclesieve

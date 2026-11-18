@@ -2,6 +2,8 @@
 
 #include <numeric>
 
+#include "parallel.hpp"
+
 namespace cyclesieve {
 namespace {
 
@@ -62,7 +64,7 @@ TemporalGraph build_graph(const EdgeList& edges, bool reorder_by_degree) {
   return graph;
 }
 
-Adjacency time_reversed(const Adjacency& adjacency) {
+Adjacency time_reversed(const Adjacency& adjacency, unsigned num_threads) {
   Adjacency reversed;
   reversed.offset = adjacency.offset;
   const uint64_t num_slots = adjacency.num_slots();
@@ -70,20 +72,27 @@ Adjacency time_reversed(const Adjacency& adjacency) {
   reversed.time.resize(num_slots);
   reversed.edge_id.resize(num_slots);
 
+  const auto num_nodes = static_cast<uint32_t>(adjacency.offset.size() - 1);
   uint32_t horizon = 0;
-  for (uint32_t t : adjacency.time) horizon = std::max(horizon, t);
-
-  const uint32_t num_nodes = static_cast<uint32_t>(adjacency.offset.size() - 1);
   for (uint32_t node = 0; node < num_nodes; ++node) {
-    const uint64_t begin = adjacency.begin(node);
-    const uint64_t end = adjacency.end(node);
-    for (uint64_t i = 0; i < end - begin; ++i) {
-      const uint64_t source = end - 1 - i;
-      reversed.neighbor[begin + i] = adjacency.neighbor[source];
-      reversed.time[begin + i] = horizon - adjacency.time[source];
-      reversed.edge_id[begin + i] = adjacency.edge_id[source];
+    if (adjacency.begin(node) != adjacency.end(node)) {
+      horizon = std::max(horizon, adjacency.time[adjacency.end(node) - 1]);
     }
   }
+
+  parallel_for(num_nodes, 256, num_threads, [&](std::size_t first, std::size_t last, unsigned) {
+    for (std::size_t n = first; n < last; ++n) {
+      const auto node = static_cast<uint32_t>(n);
+      const uint64_t begin = adjacency.begin(node);
+      const uint64_t end = adjacency.end(node);
+      for (uint64_t i = 0; i < end - begin; ++i) {
+        const uint64_t source = end - 1 - i;
+        reversed.neighbor[begin + i] = adjacency.neighbor[source];
+        reversed.time[begin + i] = horizon - adjacency.time[source];
+        reversed.edge_id[begin + i] = adjacency.edge_id[source];
+      }
+    }
+  });
   return reversed;
 }
 

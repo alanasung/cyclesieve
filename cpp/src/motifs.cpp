@@ -67,6 +67,7 @@ namespace {
 
 constexpr std::size_t kAnchorGrain = 512;
 constexpr std::size_t kNodeGrain = 64;
+constexpr std::size_t kCopyGrain = 16384;
 
 uint32_t saturating_add(uint32_t a, uint32_t b) {
   const uint64_t sum = uint64_t{a} + b;
@@ -451,10 +452,36 @@ ParallelStats sweep_scatter_gather(const Adjacency& adjacency, uint32_t num_node
 }
 
 void store_column(const Adjacency& adjacency, const std::vector<uint64_t>& by_slot, uint32_t column,
-                  MotifCounts& counts) {
-  for (uint64_t slot = 0; slot < adjacency.num_slots(); ++slot) {
-    counts.at(adjacency.edge_id[slot], column) = by_slot[slot];
-  }
+                  unsigned num_threads, MotifCounts& counts) {
+  parallel_for(adjacency.num_slots(), kCopyGrain, num_threads,
+               [&](std::size_t begin, std::size_t end, unsigned) {
+                 for (uint64_t slot = begin; slot < end; ++slot) {
+                   counts.at(adjacency.edge_id[slot], column) = by_slot[slot];
+                 }
+               });
+}
+
+// Parallel equivalent of derive_node_counts: every node row is written by one worker.
+void fill_node_counts(const TemporalGraph& graph, unsigned num_threads, MotifCounts& counts) {
+  const uint32_t cycle_columns = counts.max_cycle_length - 1;
+  parallel_for(graph.num_nodes, kNodeGrain, num_threads,
+               [&](std::size_t begin, std::size_t end, unsigned) {
+    for (std::size_t r = begin; r < end; ++r) {
+      const auto rank = static_cast<uint32_t>(r);
+      uint64_t* row = &counts.node[uint64_t{graph.node_of_rank[rank]} * counts.node_columns];
+      for (uint64_t s = graph.out.begin(rank); s < graph.out.end(rank); ++s) {
+        const uint32_t edge = graph.out.edge_id[s];
+        for (uint32_t c = 0; c < cycle_columns; ++c) row[c] += counts.at(edge, c);
+        row[cycle_columns] += counts.at(edge, counts.star_column(kSgScatter));
+        row[cycle_columns + 2] = std::max(row[cycle_columns + 2], counts.at(edge, counts.star_column(kFanOut)));
+      }
+      for (uint64_t s = graph.in.begin(rank); s < graph.in.end(rank); ++s) {
+        const uint32_t edge = graph.in.edge_id[s];
+        row[cycle_columns + 1] += counts.at(edge, counts.star_column(kSgGather));
+        row[cycle_columns + 3] = std::max(row[cycle_columns + 3], counts.at(edge, counts.star_column(kFanIn)));
+      }
+    }
+  });
 }
 
 }  // namespace
@@ -497,39 +524,42 @@ MotifCounts count_motifs(const EdgeList& edges, const TemporalGraph& graph,
     }
     report("cycles", stats);
 
-    for (uint64_t slot = 0; slot < graph.out.num_slots(); ++slot) {
-      const uint32_t edge = graph.out.edge_id[slot];
-      for (uint32_t c = 0; c + 1 < options.max_cycle_length; ++c) {
-        counts.at(edge, c) = counters[slot * (options.max_cycle_length - 1) + c].load(std::memory_order_relaxed);
-      }
-    }
+    parallel_for(graph.out.num_slots(), kCopyGrain, options.num_threads,
+                 [&](std::size_t begin, std::size_t end, unsigned) {
+                   for (uint64_t slot = begin; slot < end; ++slot) {
+                     const uint32_t edge = graph.out.edge_id[slot];
+                     for (uint32_t c = 0; c + 1 < options.max_cycle_length; ++c) {
+                       counts.at(edge, c) = counters[slot * (options.max_cycle_length - 1) + c].load(std::memory_order_relaxed);
+                     }
+                   }
+                 });
   }
 
   const auto delta = static_cast<int64_t>(options.delta);
   std::vector<uint64_t> by_slot(graph.out.num_slots());
 
   report("fan_out", sweep_fan(graph.out, n, options, by_slot));
-  store_column(graph.out, by_slot, counts.star_column(kFanOut), counts);
+  store_column(graph.out, by_slot, counts.star_column(kFanOut), options.num_threads, counts);
 
   report("fan_in", sweep_fan(graph.in, n, options, by_slot));
-  store_column(graph.in, by_slot, counts.star_column(kFanIn), counts);
+  store_column(graph.in, by_slot, counts.star_column(kFanIn), options.num_threads, counts);
 
   report("pass_forward", sweep_pass(graph.in, graph.out, n, 1, delta, options, by_slot));
-  store_column(graph.in, by_slot, counts.star_column(kPassForward), counts);
+  store_column(graph.in, by_slot, counts.star_column(kPassForward), options.num_threads, counts);
 
   report("pass_backward", sweep_pass(graph.out, graph.in, n, -delta, -1, options, by_slot));
-  store_column(graph.out, by_slot, counts.star_column(kPassBackward), counts);
+  store_column(graph.out, by_slot, counts.star_column(kPassBackward), options.num_threads, counts);
 
   std::fill(by_slot.begin(), by_slot.end(), 0);
   report("sg_scatter", sweep_scatter_gather(graph.out, n, options, by_slot));
-  store_column(graph.out, by_slot, counts.star_column(kSgScatter), counts);
+  store_column(graph.out, by_slot, counts.star_column(kSgScatter), options.num_threads, counts);
 
   std::fill(by_slot.begin(), by_slot.end(), 0);
-  const Adjacency reversed = time_reversed(graph.in);
+  const Adjacency reversed = time_reversed(graph.in, options.num_threads);
   report("sg_gather", sweep_scatter_gather(reversed, n, options, by_slot));
-  store_column(reversed, by_slot, counts.star_column(kSgGather), counts);
+  store_column(reversed, by_slot, counts.star_column(kSgGather), options.num_threads, counts);
 
-  derive_node_counts(edges, counts);
+  fill_node_counts(graph, options.num_threads, counts);
   return counts;
 }
 
