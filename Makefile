@@ -17,7 +17,7 @@ venv: .venv/.installed
 
 .venv/.installed: requirements.txt
 	python3 -m venv .venv
-	.venv/bin/pip install --quiet --no-cache-dir --disable-pip-version-check -r requirements.txt
+	.venv/bin/pip install --quiet --no-cache-dir --no-compile --disable-pip-version-check -r requirements.txt
 	touch $@
 
 $(BUILD)/cyclesieve: $(APP_SOURCES) $(HEADERS)
