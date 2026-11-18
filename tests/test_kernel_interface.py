@@ -56,6 +56,16 @@ class KernelInterfaceTest(unittest.TestCase):
         np.testing.assert_array_equal(with_until.node, truncated.node)
         self.assertEqual(int(with_until.edge[~keep].sum()), 0)
 
+    def test_digest_agrees_across_engines_and_detects_changes(self):
+        rng = np.random.default_rng(21)
+        src, dst, time, nodes = random_graph(rng, nodes=30, edges=800, horizon=200)
+        write_graph(self.graph, src, dst, time, nodes)
+        kernel = run_kernel(self.graph, 40, 5, threads=2, flags=("--digest",))
+        naive = run_kernel(self.graph, 40, 5, engine="naive", flags=("--digest",))
+        self.assertEqual(kernel["counts_digest"], naive["counts_digest"])
+        narrower = run_kernel(self.graph, 39, 5, threads=2, flags=("--digest",))
+        self.assertNotEqual(kernel["counts_digest"], narrower["counts_digest"])
+
     def test_thread_count_does_not_change_output(self):
         rng = np.random.default_rng(13)
         src, dst, time, nodes = random_graph(rng, nodes=40, edges=2000, horizon=300)

@@ -78,5 +78,7 @@ def run_kernel(
         command += ["--until", str(until)]
     if output_path is not None:
         command += ["--output", str(output_path)]
-    completed = subprocess.run(command, check=True, capture_output=True, text=True)
+    completed = subprocess.run(command, capture_output=True, text=True)
+    if completed.returncode != 0:
+        raise RuntimeError(f"kernel failed ({completed.returncode}): {completed.stderr.strip()}")
     return json.loads(completed.stdout)

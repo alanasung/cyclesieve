@@ -42,8 +42,8 @@ FULL_BENCHMARK = BenchmarkConfig(
     networkx_edges=25_000,
     naive_accounts=80_000,
     naive_edges=1_000_000,
-    scaling_accounts=500_000,
-    scaling_edges=6_000_000,
+    scaling_accounts=350_000,
+    scaling_edges=4_000_000,
     thread_counts=(1, 2, 4, 6, 8, 10),
     repeats=3,
 )
@@ -121,6 +121,8 @@ def _compare_networkx(config: BenchmarkConfig, workdir: Path, log) -> dict:
     )
     baseline = json.loads(completed.stdout)
     identical = bool(np.array_equal(read_counts(kernel_counts).edge, np.load(nx_counts)))
+    for path in (graph, kernel_counts, nx_counts):
+        path.unlink()
     return {
         **info,
         "kernel_single_thread_seconds": _total(kernel),
@@ -136,15 +138,10 @@ def _compare_networkx(config: BenchmarkConfig, workdir: Path, log) -> dict:
 def _compare_naive(config: BenchmarkConfig, workdir: Path, log) -> dict:
     graph = workdir / "bench_naive.bin"
     info = _write_world(graph, config.naive_accounts, config.naive_edges, seed=102)
-    kernel_counts, naive_counts = workdir / "kernel_naive.counts", workdir / "naive.counts"
-
-    kernel = _repeat_kernel(graph, config.repeats, threads=1, output_path=kernel_counts)
+    kernel = _repeat_kernel(graph, config.repeats, threads=1, flags=("--digest",))
     log(f"naive world: {info['edges']} edges, running the naive C++ baseline")
-    naive = run_kernel(
-        graph, MOTIF_WINDOW_SECONDS, MAX_CYCLE_LENGTH, engine="naive", output_path=naive_counts
-    )
-    first, second = read_counts(kernel_counts), read_counts(naive_counts)
-    identical = bool(np.array_equal(first.edge, second.edge) and np.array_equal(first.node, second.node))
+    naive = run_kernel(graph, MOTIF_WINDOW_SECONDS, MAX_CYCLE_LENGTH, engine="naive", flags=("--digest",))
+    identical = kernel["counts_digest"] == naive["counts_digest"]
 
     ablation = []
     for label, flags in ABLATION_STEPS:
@@ -152,6 +149,7 @@ def _compare_naive(config: BenchmarkConfig, workdir: Path, log) -> dict:
         cycle_seconds = sum(s["seconds"] for s in report["stages"] if s["name"] in ("cycles", "cycle_trim"))
         ablation.append({"step": label, "cycle_seconds": cycle_seconds, "total_seconds": _total(report)})
         log(f"ablation {label}: cycle stage {cycle_seconds:.2f}s")
+    graph.unlink()
 
     return {
         **info,
@@ -196,6 +194,7 @@ def _strong_scaling(config: BenchmarkConfig, workdir: Path, log) -> dict:
     for point in points:
         point["speedup"] = base / point["count_seconds_best"]
         point["parallel_efficiency"] = point["speedup"] / point["threads"]
+    graph.unlink()
     return {**info, "cycles_found": reports[0]["cycles_found"], "points": points}
 
 

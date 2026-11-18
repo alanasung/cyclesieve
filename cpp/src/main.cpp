@@ -25,6 +25,7 @@ struct Arguments {
   std::string engine = "kernel";
   uint32_t until = std::numeric_limits<uint32_t>::max();
   bool reorder = true;
+  bool digest = false;
   MotifOptions motif;
 };
 
@@ -32,7 +33,7 @@ struct Arguments {
   std::fputs(
       "usage: cyclesieve --input GRAPH --delta SECONDS [--output COUNTS] [--max-cycle L]\n"
       "                  [--threads T] [--until TIME] [--engine kernel|naive]\n"
-      "                  [--no-window-search] [--no-pruning] [--no-reorder]\n",
+      "                  [--no-window-search] [--no-pruning] [--no-reorder] [--digest]\n",
       stderr);
   std::exit(2);
 }
@@ -58,6 +59,7 @@ Arguments parse_arguments(int argc, char** argv) {
     else if (flag == "--no-window-search") args.motif.time_window_search = false;
     else if (flag == "--no-pruning") args.motif.backward_pruning = false;
     else if (flag == "--no-reorder") args.reorder = false;
+    else if (flag == "--digest") args.digest = true;
     else usage();
   }
   if (args.input.empty() || !has_delta) usage();
@@ -106,6 +108,20 @@ MotifCounts realign(const MotifCounts& counts, const std::vector<uint64_t>& kept
   return full;
 }
 
+// FNV-1a over all counts. Lets large runs be compared without writing the matrices to disk.
+uint64_t counts_digest(const MotifCounts& counts) {
+  uint64_t hash = 14695981039346656037ULL;
+  auto mix = [&hash](const std::vector<uint64_t>& values) {
+    for (uint64_t value : values) {
+      hash ^= value;
+      hash *= 1099511628211ULL;
+    }
+  };
+  mix(counts.edge);
+  mix(counts.node);
+  return hash;
+}
+
 void print_report(const Arguments& args, uint64_t input_edges, uint64_t active_edges, double load_seconds,
                   double build_seconds, double count_seconds, const MotifCounts& counts) {
   std::printf("{\"engine\":\"%s\",\"threads\":%u,\"delta\":%u,\"max_cycle_length\":%u,",
@@ -115,6 +131,9 @@ void print_report(const Arguments& args, uint64_t input_edges, uint64_t active_e
               static_cast<unsigned long long>(counts.num_nodes));
   std::printf("\"load_seconds\":%.6f,\"build_seconds\":%.6f,\"count_seconds\":%.6f,", load_seconds,
               build_seconds, count_seconds);
+  if (args.digest) {
+    std::printf("\"counts_digest\":\"%016llx\",", static_cast<unsigned long long>(counts_digest(counts)));
+  }
   std::printf("\"cycles_found\":%llu,\"peak_rss_bytes\":%llu,\"stages\":[",
               static_cast<unsigned long long>(counts.cycles_found),
               static_cast<unsigned long long>(peak_rss_bytes()));
