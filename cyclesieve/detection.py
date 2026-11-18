@@ -153,8 +153,16 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
         snapshots = {split: scale_snapshot(snapshot, scalers) for split, snapshot in raw.items()}
 
         test = snapshots["test"]
+        train = raw["train"]
+        on_cycle = train.edge_motif[train.scored, : MAX_CYCLE_LENGTH - 1].sum(axis=1) > 0
+        illicit_on_cycle = on_cycle & (train.labels > 0.5)
         worlds.append(
             {
+                "train_cycle_edges": int(on_cycle.sum()),
+                "train_cycle_edges_illicit": int(illicit_on_cycle.sum()),
+                "train_cycle_edges_illicit_without_cycle_typology": int(
+                    (illicit_on_cycle & (train.scenario != TYPOLOGY_ID["cycle"])).sum()
+                ),
                 "seed": seed,
                 "num_edges": world.num_edges,
                 "num_accounts": world.num_accounts,

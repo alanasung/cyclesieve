@@ -29,8 +29,7 @@ ABLATION_STEPS = (
 class BenchmarkConfig:
     networkx_accounts: int
     networkx_edges: int
-    naive_accounts: int
-    naive_edges: int
+    naive_worlds: tuple[tuple[str, int, int], ...]  # (label, accounts, background edges)
     scaling_accounts: int
     scaling_edges: int
     thread_counts: tuple[int, ...]
@@ -40,8 +39,7 @@ class BenchmarkConfig:
 FULL_BENCHMARK = BenchmarkConfig(
     networkx_accounts=3_000,
     networkx_edges=25_000,
-    naive_accounts=80_000,
-    naive_edges=1_000_000,
+    naive_worlds=(("sparse", 80_000, 1_000_000), ("dense", 15_000, 1_000_000)),
     scaling_accounts=60_000,
     scaling_edges=4_000_000,
     thread_counts=(1, 2, 4, 6, 8, 10),
@@ -51,8 +49,7 @@ FULL_BENCHMARK = BenchmarkConfig(
 SMOKE_BENCHMARK = BenchmarkConfig(
     networkx_accounts=600,
     networkx_edges=3_000,
-    naive_accounts=2_000,
-    naive_edges=20_000,
+    naive_worlds=(("sparse", 2_000, 20_000), ("dense", 500, 20_000)),
     scaling_accounts=8_000,
     scaling_edges=80_000,
     thread_counts=(1, 2, 4),
@@ -135,20 +132,20 @@ def _compare_networkx(config: BenchmarkConfig, workdir: Path, log) -> dict:
     }
 
 
-def _compare_naive(config: BenchmarkConfig, workdir: Path, log) -> dict:
+def _compare_naive(config: BenchmarkConfig, label: str, accounts: int, edges: int, workdir: Path, log) -> dict:
     graph = workdir / "bench_naive.bin"
-    info = _write_world(graph, config.naive_accounts, config.naive_edges, seed=102)
+    info = {"density": label, **_write_world(graph, accounts, edges, seed=102)}
     kernel = _repeat_kernel(graph, config.repeats, threads=1, flags=("--digest",))
-    log(f"naive world: {info['edges']} edges, running the naive C++ baseline")
+    log(f"{label} world: {info['edges']} edges, running the naive C++ baseline")
     naive = run_kernel(graph, MOTIF_WINDOW_SECONDS, MAX_CYCLE_LENGTH, engine="naive", flags=("--digest",))
     identical = kernel["counts_digest"] == naive["counts_digest"]
 
     ablation = []
-    for label, flags in ABLATION_STEPS:
+    for step, flags in ABLATION_STEPS:
         report = _repeat_kernel(graph, config.repeats, threads=1, flags=flags)
         cycle_seconds = sum(s["seconds"] for s in report["stages"] if s["name"] in ("cycles", "cycle_trim"))
-        ablation.append({"step": label, "cycle_seconds": cycle_seconds, "total_seconds": _total(report)})
-        log(f"ablation {label}: cycle stage {cycle_seconds:.2f}s")
+        ablation.append({"step": step, "cycle_seconds": cycle_seconds, "total_seconds": _total(report)})
+        log(f"{label} ablation {step}: cycle stage {cycle_seconds:.2f}s")
     graph.unlink()
 
     return {
@@ -208,7 +205,9 @@ def run_benchmarks(config: BenchmarkConfig, workdir: Path, log) -> dict:
         "repeats_per_measurement": config.repeats,
     }
     results["networkx_comparison"] = _compare_networkx(config, workdir, log)
-    results["naive_comparison"] = _compare_naive(config, workdir, log)
+    results["naive_comparisons"] = [
+        _compare_naive(config, label, accounts, edges, workdir, log) for label, accounts, edges in config.naive_worlds
+    ]
     results["strong_scaling"] = _strong_scaling(config, workdir, log)
     results["machine"]["load_average_at_end"] = list(os.getloadavg())
     return results

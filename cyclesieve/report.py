@@ -35,7 +35,7 @@ def _machine_section(machine: dict) -> str:
 
 def _performance_section(benchmark: dict) -> str:
     nx_run = benchmark["networkx_comparison"]
-    naive = benchmark["naive_comparison"]
+    naive_runs = benchmark["naive_comparisons"]
     scaling = benchmark["strong_scaling"]
 
     baselines = _table(
@@ -51,24 +51,31 @@ def _performance_section(benchmark: dict) -> str:
                 _mib(nx_run["kernel_peak_rss_bytes"]),
                 "yes" if nx_run["outputs_identical"] else "NO",
             ],
-            [
-                "Naive C++",
-                f"{naive['edges']:,}",
-                f"{naive['naive_seconds']:.2f} s",
-                f"{naive['kernel_single_thread_seconds']:.3f} s",
-                f"{naive['single_thread_speedup']:,.0f}x",
-                _mib(naive["naive_peak_rss_bytes"]),
-                _mib(naive["kernel_peak_rss_bytes"]),
-                "yes" if naive["outputs_identical"] else "NO",
+            *[
+                [
+                    f"Naive C++ ({naive['density']}, {naive['accounts']:,} accounts)",
+                    f"{naive['edges']:,}",
+                    f"{naive['naive_seconds']:.2f} s",
+                    f"{naive['kernel_single_thread_seconds']:.3f} s",
+                    f"{naive['single_thread_speedup']:,.1f}x",
+                    _mib(naive["naive_peak_rss_bytes"]),
+                    _mib(naive["kernel_peak_rss_bytes"]),
+                    "yes" if naive["outputs_identical"] else "NO",
+                ]
+                for naive in naive_runs
             ],
         ],
     )
 
     ablation = _table(
-        ["Cumulative optimization", "Cycle stage", "All motifs"],
+        ["Cumulative optimization", *[f"Cycle stage, {n['density']}" for n in naive_runs], *[f"All motifs, {n['density']}" for n in naive_runs]],
         [
-            [row["step"], f"{row['cycle_seconds']:.3f} s", f"{row['total_seconds']:.3f} s"]
-            for row in naive["ablation_single_thread"]
+            [
+                step["step"],
+                *[f"{n['ablation_single_thread'][i]['cycle_seconds']:.3f} s" for n in naive_runs],
+                *[f"{n['ablation_single_thread'][i]['total_seconds']:.3f} s" for n in naive_runs],
+            ]
+            for i, step in enumerate(naive_runs[0]["ablation_single_thread"])
         ],
     )
 
@@ -92,8 +99,8 @@ def _performance_section(benchmark: dict) -> str:
             _machine_section(benchmark["machine"]),
             "**Single-thread comparison** (all motif families; times exclude file loading; kernel "
             "time includes building the CSR).\n\n" + baselines,
-            f"**Where the cycle-stage speedup comes from** ({naive['edges']:,} edges, one thread, "
-            f"median of {benchmark['repeats_per_measurement']} runs).\n\n" + ablation,
+            f"**Where the speedup comes from** (one thread, median of "
+            f"{benchmark['repeats_per_measurement']} runs, same worlds as the naive comparison).\n\n" + ablation,
             f"**Strong scaling** on {scaling['edges']:,} edges and {scaling['accounts']:,} accounts "
             f"(fastest of {benchmark['repeats_per_measurement']} runs; serial CSR build of {build:.2f} s "
             "excluded from count time).\n\n" + strong + "\n\n![Strong scaling](results/strong_scaling.svg)",
@@ -186,6 +193,15 @@ def _detection_section(detection: dict) -> str:
                 )
     held_paired = _table(["Held-out typology", "Comparison", "AUPRC difference", "Interval excludes 0"], held_paired_rows)
 
+    cycle_edges = sum(w["train_cycle_edges"] for w in worlds)
+    illicit_all = sum(w["train_cycle_edges_illicit"] for w in worlds)
+    illicit_masked = sum(w["train_cycle_edges_illicit_without_cycle_typology"] for w in worlds)
+    cycle_evidence = (
+        f"Training edges lying on at least one temporal cycle, pooled over seeds: {cycle_edges:,}. "
+        f"Labeled illicit: {illicit_all:,} ({illicit_all / cycle_edges:.1%}). With the cycle typology "
+        f"held out: {illicit_masked:,} ({illicit_masked / cycle_edges:.1%})."
+    )
+
     return "\n\n".join(
         [
             context,
@@ -195,6 +211,7 @@ def _detection_section(detection: dict) -> str:
             "**Held-out typology.** Edges of the typology are removed from the training loss and from "
             "validation model selection. AUPRC ranks that typology against legitimate test traffic.\n\n" + held_out,
             held_paired,
+            cycle_evidence,
         ]
     )
 
