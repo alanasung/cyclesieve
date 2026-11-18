@@ -50,6 +50,7 @@ class DetectionConfig:
     num_accounts: int
     background_edges: int
     num_days: int
+    illicit_edge_rate: float
     held_out_typologies: tuple[str, ...]
     train: TrainConfig
 
@@ -59,6 +60,7 @@ FULL_DETECTION = DetectionConfig(
     num_accounts=12_000,
     background_edges=150_000,
     num_days=60,
+    illicit_edge_rate=0.005,
     held_out_typologies=HELD_OUT_TYPOLOGIES,
     train=TrainConfig(),
 )
@@ -68,6 +70,7 @@ SMOKE_DETECTION = DetectionConfig(
     num_accounts=2_500,
     background_edges=25_000,
     num_days=60,
+    illicit_edge_rate=0.02,  # keeps enough positives for metrics in a world this small
     held_out_typologies=("cycle",),
     train=TrainConfig(max_epochs_tabular=4, max_steps_gnn=9, evaluate_every_gnn=3, patience=2),
 )
@@ -107,6 +110,9 @@ def _run_model(spec: ModelSpec, snapshots, config: DetectionConfig, seed: int, h
         # The held-out score ranks the unseen typology against legitimate traffic only.
         keep = (test.scenario == held_out) | (test.scenario == LEGITIMATE) | (test.scenario >= 100)
 
+    if not np.any(test.labels[keep] > 0.5):
+        raise ValueError(f"seed {seed}: no positive test edges for held_out={held_out}")
+
     result = _evaluate(
         test.labels[keep],
         test.scenario[keep],
@@ -137,6 +143,7 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
                 num_accounts=config.num_accounts,
                 background_edges=config.background_edges,
                 num_days=config.num_days,
+                illicit_edge_rate=config.illicit_edge_rate,
             )
         )
         plan = SplitPlan.for_world(world)
@@ -178,6 +185,7 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
             "num_accounts": config.num_accounts,
             "background_edges": config.background_edges,
             "num_days": config.num_days,
+            "illicit_edge_rate": config.illicit_edge_rate,
             "train_fraction": TRAIN_FRACTION,
             "val_fraction": VAL_FRACTION,
             "motif_window_seconds": MOTIF_WINDOW_SECONDS,

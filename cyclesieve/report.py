@@ -29,7 +29,7 @@ def _machine_section(machine: dict) -> str:
         f"{machine['cache_line_bytes']}-byte cache lines), {machine['os']}, {machine['compiler']}, "
         f"`{machine['compile_flags']}`, Python {machine['python']}. "
         f"1-minute load average was {machine['load_average_at_start'][0]:.1f} at the start of the "
-        f"benchmarks and {machine['load_average_at_end'][0]:.1f} at the end; the machine was not idle."
+        f"benchmarks and {machine['load_average_at_end'][0]:.1f} at the end."
     )
 
 

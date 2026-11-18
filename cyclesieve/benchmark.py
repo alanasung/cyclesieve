@@ -186,6 +186,7 @@ def _strong_scaling(config: BenchmarkConfig, workdir: Path, log) -> dict:
                 "build_seconds_median": statistics.median(r["build_seconds"] for r in reports),
                 "edges_per_second": info["edges"] / count_seconds,
                 "peak_rss_bytes": best["peak_rss_bytes"],
+                "load_average_1min_after": os.getloadavg()[0],
                 "stages": best["stages"],
             }
         )

@@ -51,6 +51,7 @@ _LEGIT_FORMAT_BY_KIND = np.array(
 )
 _ILLICIT_FORMAT = np.array([0.27, 0.36, 0.17, 0.11, 0.09])
 _CURRENCY = np.array([0.80, 0.10, 0.06, 0.04])
+_GOLDEN_RATIO_CONJUGATE = 0.6180339887498949
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,9 @@ class _Scenarios:
         self.horizon = config.num_days * SECONDS_PER_DAY
         self.retail = np.flatnonzero(kinds == RETAIL)
         self.business = np.flatnonzero(kinds == BUSINESS)
+        self.scenario_name = ""
+        self.placements: dict[str, int] = {}
+        self.phase = float(rng.random())
         mule_count = max(16, int(config.mule_pool_fraction * config.num_accounts))
         self.mules = rng.choice(self.retail, size=min(mule_count, len(self.retail)), replace=False)
 
@@ -195,8 +199,12 @@ class _Scenarios:
             duration = self.rng.uniform(5.0, 12.0) * SECONDS_PER_DAY
         else:
             duration = min(self.rng.lognormal(np.log(median_days), 0.5), 6.0) * SECONDS_PER_DAY
-        start = self.rng.uniform(0.0, max(1.0, self.horizon - duration - SECONDS_PER_DAY))
-        return start, duration
+        # A golden-ratio sequence spreads each scenario evenly over time for any instance count,
+        # so a small world cannot end up with a typology missing from the test period.
+        placement = self.placements.get(self.scenario_name, 0)
+        self.placements[self.scenario_name] = placement + 1
+        fraction = (self.phase + placement * _GOLDEN_RATIO_CONJUGATE) % 1.0
+        return fraction * max(1.0, self.horizon - duration - SECONDS_PER_DAY), duration
 
     def base_amount(self) -> float:
         return float(self.rng.lognormal(7.2, 0.9))
@@ -381,6 +389,7 @@ def generate_world(config: WorldConfig) -> World:
     decoy_target = int(config.decoy_edge_rate * background_count)
     while len(planted) < decoy_target:
         name = DECOYS[int(rng.integers(len(DECOYS)))]
+        scenarios.scenario_name = name
         planted.add(getattr(scenarios, name)(), DECOY_ID[name])
 
     # Typologies are interleaved so each receives a similar share of illicit edges.
@@ -388,6 +397,7 @@ def generate_world(config: WorldConfig) -> World:
     edges_per_typology = {name: 0 for name in TYPOLOGIES}
     while len(planted) < illicit_target:
         name = min(edges_per_typology, key=edges_per_typology.get)
+        scenarios.scenario_name = name
         flows = getattr(scenarios, name)()
         planted.add(flows, TYPOLOGY_ID[name])
         edges_per_typology[name] += len(flows)
