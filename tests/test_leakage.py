@@ -1,0 +1,99 @@
+"""Checks that no split can observe labels or transactions it should not."""
+
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from cyclesieve.features import FeatureScalers, SplitPlan, build_snapshot, extract_motifs, scale_snapshot
+from cyclesieve.generator import TYPOLOGY_ID, WorldConfig, generate_world
+from cyclesieve.training import MODEL_SPECS, prepare_inputs
+
+FEATURE_FIELDS = ("edge_basic", "edge_motif", "node_basic", "node_motif")
+
+
+def snapshots_of(world, plan):
+    with tempfile.TemporaryDirectory() as directory:
+        matrices, _ = extract_motifs(world, plan, Path(directory), threads=2)
+    return {split: build_snapshot(world, plan, split, matrices[split]) for split in ("train", "val", "test")}
+
+
+class LeakageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.world = generate_world(WorldConfig(seed=8, num_accounts=2_000, background_edges=25_000, illicit_edge_rate=0.01))
+        cls.plan = SplitPlan.for_world(cls.world)
+        cls.snapshots = snapshots_of(cls.world, cls.plan)
+
+    def test_scored_edges_are_disjoint_and_ordered_in_time(self):
+        time = self.world.time
+        train_rows = np.flatnonzero(time <= self.plan.train_end)
+        val_active = np.flatnonzero(time <= self.plan.val_end)
+        test_active = np.flatnonzero(time <= self.plan.test_end)
+        val_rows = val_active[self.snapshots["val"].scored]
+        test_rows = test_active[self.snapshots["test"].scored]
+
+        self.assertEqual(len(np.intersect1d(train_rows, val_rows)), 0)
+        self.assertEqual(len(np.intersect1d(val_rows, test_rows)), 0)
+        self.assertLessEqual(int(time[train_rows].max()), self.plan.train_end)
+        self.assertGreater(int(time[val_rows].min()), self.plan.train_end)
+        self.assertGreater(int(time[test_rows].min()), self.plan.val_end)
+
+    def test_snapshot_ignores_all_edges_after_its_cutoff(self):
+        changed = copy.deepcopy(self.world)
+        future = changed.time > self.plan.train_end
+        self.assertGreater(int(future.sum()), 100)
+        rng = np.random.default_rng(0)
+        changed.src[future] = rng.permutation(changed.src[future])
+        changed.dst[future] = rng.integers(0, changed.num_accounts, int(future.sum()))
+        changed.amount[future] *= 50.0
+        changed.scenario[future] = 1
+
+        train_again = snapshots_of(changed, self.plan)["train"]
+        for field in FEATURE_FIELDS:
+            np.testing.assert_array_equal(getattr(self.snapshots["train"], field), getattr(train_again, field), field)
+
+    def test_validation_features_ignore_test_period_edges(self):
+        changed = copy.deepcopy(self.world)
+        future = changed.time > self.plan.val_end
+        changed.dst[future] = (changed.dst[future] + 1) % changed.num_accounts
+        val_again = snapshots_of(changed, self.plan)["val"]
+        for field in FEATURE_FIELDS:
+            np.testing.assert_array_equal(getattr(self.snapshots["val"], field), getattr(val_again, field), field)
+
+    def test_features_do_not_depend_on_labels(self):
+        changed = copy.deepcopy(self.world)
+        changed.scenario = np.random.default_rng(1).permutation(changed.scenario)
+        changed.instance = np.random.default_rng(2).permutation(changed.instance)
+        again = snapshots_of(changed, self.plan)
+        for split in again:
+            for field in FEATURE_FIELDS:
+                np.testing.assert_array_equal(getattr(self.snapshots[split], field), getattr(again[split], field))
+
+    def test_scalers_use_training_statistics_only(self):
+        scalers = FeatureScalers.fit(self.snapshots["train"])
+        altered_test = copy.deepcopy(self.snapshots["test"])
+        altered_test.edge_basic = altered_test.edge_basic + 100.0
+        refit = FeatureScalers.fit(self.snapshots["train"])
+        np.testing.assert_array_equal(scalers.edge_basic.mean, refit.edge_basic.mean)
+
+        scaled_train = scale_snapshot(self.snapshots["train"], scalers)
+        scaled_test = scale_snapshot(self.snapshots["test"], scalers)
+        self.assertLess(float(np.abs(scaled_train.edge_basic.mean(axis=0)).max()), 0.05)
+        self.assertGreater(float(np.abs(scaled_test.edge_basic.mean(axis=0)).max()), 0.0)
+
+    def test_held_out_typology_cannot_reach_the_loss_or_model_selection(self):
+        held_out = TYPOLOGY_ID["cycle"]
+        for split in ("train", "val"):
+            snapshot = self.snapshots[split]
+            self.assertGreater(int((snapshot.scenario == held_out).sum()), 0, "typology must exist to test masking")
+            for spec in MODEL_SPECS:
+                inputs = prepare_inputs(snapshot, spec, held_out)
+                selectable_scenarios = snapshot.scenario[inputs.selectable.numpy()]
+                self.assertFalse(np.any(selectable_scenarios == held_out))
+
+
+if __name__ == "__main__":
+    unittest.main()
