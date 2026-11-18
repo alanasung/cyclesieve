@@ -68,6 +68,8 @@ namespace {
 constexpr std::size_t kAnchorGrain = 512;
 constexpr std::size_t kNodeGrain = 64;
 constexpr std::size_t kCopyGrain = 16384;
+// Below this many in-edges the backward sweep is already cheap.
+constexpr uint64_t kForwardCheckMinInWindow = 4;
 
 uint32_t saturating_add(uint32_t a, uint32_t b) {
   const uint64_t sum = uint64_t{a} + b;
@@ -140,6 +142,8 @@ class CycleSearcher {
       label_.resize(uint64_t{graph.num_nodes} * levels_);
       stamp_.assign(graph.num_nodes, 0);
       queued_level_.assign(graph.num_nodes, 0);
+      arrival_.resize(graph.num_nodes);
+      arrival_stamp_.assign(graph.num_nodes, 0);
     }
   }
 
@@ -176,6 +180,36 @@ class CycleSearcher {
     touched_.push_back(node);
   }
 
+  // Cheap rejection for anchors leaving a hub: sweeps forward from the low-degree side rather
+  // than scanning the hub's in-edges. Spends at most `budget` edge visits and answers true when
+  // the budget runs out, so it can only reject anchors that truly cannot close.
+  bool forward_can_close(uint32_t start_time, uint32_t first_hop, uint64_t budget) {
+    const Adjacency& out = graph_.out;
+    ++arrival_epoch_;
+    arrival_stamp_[first_hop] = arrival_epoch_;
+    arrival_[first_hop] = start_time;
+    frontier_.assign(1, first_hop);
+    for (uint32_t hop = 0; hop < levels_ && !frontier_.empty(); ++hop) {
+      next_frontier_.clear();
+      for (uint32_t node : frontier_) {
+        for (uint64_t s = out.first_after(node, arrival_[node]);
+             s < out.end(node) && out.time[s] <= window_end_; ++s) {
+          if (budget-- == 0) return true;
+          const uint32_t next = out.neighbor[s];
+          if (next == source_) return true;
+          if (!core_->contains(next)) continue;
+          if (arrival_stamp_[next] != arrival_epoch_ || out.time[s] < arrival_[next]) {
+            arrival_stamp_[next] = arrival_epoch_;
+            arrival_[next] = out.time[s];
+            next_frontier_.push_back(next);
+          }
+        }
+      }
+      frontier_.swap(next_frontier_);
+    }
+    return false;
+  }
+
   // Returns false when no cycle can start with the anchor. A label of 0 means unreachable,
   // which is unambiguous because every labeled time exceeds the anchor's time.
   bool label_backward(uint32_t start_time, uint32_t first_hop) {
@@ -185,6 +219,13 @@ class CycleSearcher {
     const Adjacency& out = graph_.out;
     const uint64_t first_out = out.first_after(first_hop, start_time);
     if (first_out == out.end(first_hop) || out.time[first_out] > window_end_) return false;
+
+    const auto window_begin = in.time.begin() + static_cast<std::ptrdiff_t>(first_in);
+    const auto window_limit = in.time.begin() + static_cast<std::ptrdiff_t>(in.end(source_));
+    const auto in_window = static_cast<uint64_t>(std::upper_bound(window_begin, window_limit, window_end_) - window_begin);
+    if (in_window > kForwardCheckMinInWindow && !forward_can_close(start_time, first_hop, in_window)) {
+      return false;
+    }
 
     ++epoch_;
     touched_.clear();
@@ -280,6 +321,9 @@ class CycleSearcher {
   std::vector<uint32_t> touched_;
   std::vector<uint32_t> frontier_;
   std::vector<uint32_t> next_frontier_;
+  std::vector<uint32_t> arrival_;
+  std::vector<uint32_t> arrival_stamp_;
+  uint32_t arrival_epoch_ = 0;
 };
 
 template <bool kPrune, bool kWindowSearch>

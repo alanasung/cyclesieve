@@ -52,6 +52,7 @@ _LEGIT_FORMAT_BY_KIND = np.array(
 _ILLICIT_FORMAT = np.array([0.27, 0.36, 0.17, 0.11, 0.09])
 _CURRENCY = np.array([0.80, 0.10, 0.06, 0.04])
 _GOLDEN_RATIO_CONJUGATE = 0.6180339887498949
+MAX_RECEIVER_SHARE = 0.005
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,8 @@ def _background(config: WorldConfig, rng: np.random.Generator, kinds: np.ndarray
     popularity = rng.pareto(1.3, n) + 1.0
     popularity[kinds == MERCHANT] *= 30.0
     popularity[kinds == BUSINESS] *= 3.0
+    # The Pareto tail is unbounded; without a cap one account can receive ~9% of all payments.
+    popularity = np.minimum(popularity, MAX_RECEIVER_SHARE * popularity.sum())
 
     src = rng.choice(n, size=m, p=activity / activity.sum())
     dst = rng.choice(n, size=m, p=popularity / popularity.sum())
