@@ -378,25 +378,30 @@ class _Scenarios:
         return flows
 
 
-def generate_world(config: WorldConfig) -> World:
-    rng = np.random.default_rng(config.seed)
-    n = config.num_accounts
-    kinds = rng.choice([RETAIL, BUSINESS, MERCHANT], size=n, p=[0.87, 0.11, 0.02])
-
-    src, dst, time, amount = _background(config, rng, kinds)
-    background_count = len(src)
-
+def legitimate_traffic(config: WorldConfig, rng: np.random.Generator, kinds: np.ndarray):
+    """Background payments plus legitimate look-alikes; shared by every illicit-pattern generator."""
+    background = _background(config, rng, kinds)
     scenarios = _Scenarios(config, rng, kinds)
     planted = _PlantedEdges()
-
-    decoy_target = int(config.decoy_edge_rate * background_count)
+    decoy_target = int(config.decoy_edge_rate * len(background[0]))
     while len(planted) < decoy_target:
         name = DECOYS[int(rng.integers(len(DECOYS)))]
         scenarios.scenario_name = name
         planted.add(getattr(scenarios, name)(), DECOY_ID[name])
+    return background, scenarios, planted
+
+
+def draw_account_kinds(config: WorldConfig, rng: np.random.Generator) -> np.ndarray:
+    return rng.choice([RETAIL, BUSINESS, MERCHANT], size=config.num_accounts, p=[0.87, 0.11, 0.02])
+
+
+def generate_world(config: WorldConfig) -> World:
+    rng = np.random.default_rng(config.seed)
+    kinds = draw_account_kinds(config, rng)
+    background, scenarios, planted = legitimate_traffic(config, rng, kinds)
 
     # Typologies are interleaved so each receives a similar share of illicit edges.
-    illicit_target = len(planted) + int(config.illicit_edge_rate * background_count)
+    illicit_target = len(planted) + int(config.illicit_edge_rate * len(background[0]))
     edges_per_typology = {name: 0 for name in TYPOLOGIES}
     while len(planted) < illicit_target:
         name = min(edges_per_typology, key=edges_per_typology.get)
@@ -405,6 +410,24 @@ def generate_world(config: WorldConfig) -> World:
         planted.add(flows, TYPOLOGY_ID[name])
         edges_per_typology[name] += len(flows)
 
+    return assemble_world(config, rng, kinds, background, planted, illicit_format=True)
+
+
+def assemble_world(
+    config: WorldConfig,
+    rng: np.random.Generator,
+    kinds: np.ndarray,
+    background: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    planted: _PlantedEdges,
+    illicit_format: bool,
+) -> World:
+    """Merges background and planted edges, draws formats and currencies, and sorts by time.
+
+    With `illicit_format` False, illicit edges draw payment formats like legitimate edges from
+    the same kind of account, which removes the format signal.
+    """
+    src, dst, time, amount = background
+    background_count = len(src)
     all_src = np.concatenate([src, np.array(planted.src, dtype=np.int64)])
     all_dst = np.concatenate([dst, np.array(planted.dst, dtype=np.int64)])
     all_time = np.concatenate([time, np.array(planted.time, dtype=np.float64)])
@@ -412,14 +435,15 @@ def generate_world(config: WorldConfig) -> World:
     scenario = np.concatenate([np.zeros(background_count, dtype=np.int32), np.array(planted.scenario, dtype=np.int32)])
     instance = np.concatenate([np.full(background_count, -1, dtype=np.int32), np.array(planted.instance, dtype=np.int32)])
 
-    payment_format = _draw_formats(rng, kinds[all_src], scenario)
+    format_scenario = scenario if illicit_format else np.where((scenario >= 1) & (scenario < 100), LEGITIMATE, scenario)
+    payment_format = _draw_formats(rng, kinds[all_src], format_scenario)
     currency = rng.choice(NUM_CURRENCIES, size=len(all_src), p=_CURRENCY)
 
     # A random pre-permutation keeps tied timestamps from revealing which edges were planted.
     shuffle = rng.permutation(len(all_src))
     all_time = np.floor(all_time[shuffle]).astype(np.int64)
     order = np.argsort(all_time, kind="stable")
-    keep = order[all_time[order] < config.num_days * SECONDS_PER_DAY]
+    keep = order[(all_time[order] >= 0) & (all_time[order] < config.num_days * SECONDS_PER_DAY)]
     final = shuffle[keep]
 
     return World(
