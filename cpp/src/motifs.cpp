@@ -283,7 +283,9 @@ class CycleSearcher {
       path_[depth] = slot;
       if (next == source_) {
         record_cycle(depth + 1);
-      } else if (remaining > 1 && !on_path_[next]) {
+      } else if (remaining > 1 && depth + 1 < kMaxCycleLength && !on_path_[next]) {
+        // count_motifs already rejects max_length_ > kMaxCycleLength; the second test restates
+        // that bound where the compiler can see it, so GCC can prove path_ stays in range.
         if constexpr (kPrune) {
           if (stamp_[next] != epoch_ || label(next, remaining - 1) <= time) continue;
         }
