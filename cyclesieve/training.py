@@ -10,11 +10,12 @@ import numpy as np
 import torch
 from torch import nn
 
-from .features import Snapshot
+from .features import CYCLE_COLUMNS, Snapshot
 from .metrics import average_precision
 from .models import EdgeMLP, EdgeSage
 
 NEGATIVES_PER_POSITIVE = 25
+MOTIF_FAMILIES = ("all", "no_cycles", "cycles_only")
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,12 @@ class ModelSpec:
     graph: bool
     use_motifs: bool
     num_layers: int = 2
+    # Which motif columns a motif model sees: all of them, all but the cycle counts, or only those.
+    motif_families: str = "all"
+
+    def __post_init__(self) -> None:
+        if self.motif_families not in MOTIF_FAMILIES:
+            raise ValueError(f"unknown motif_families {self.motif_families!r}")
 
 
 MODEL_SPECS = (
@@ -59,29 +66,46 @@ class ModelInputs:
     selectable: torch.Tensor
 
 
-def tabular_matrix(snapshot: Snapshot, use_motifs: bool) -> np.ndarray:
+def motif_blocks(snapshot: Snapshot, families: str) -> tuple[np.ndarray, np.ndarray]:
+    """Edge and node motif columns restricted to the requested families."""
+    if families == "no_cycles":
+        return snapshot.edge_motif[:, CYCLE_COLUMNS:], snapshot.node_motif[:, CYCLE_COLUMNS:]
+    if families == "cycles_only":
+        return snapshot.edge_motif[:, :CYCLE_COLUMNS], snapshot.node_motif[:, :CYCLE_COLUMNS]
+    return snapshot.edge_motif, snapshot.node_motif
+
+
+def tabular_matrix(snapshot: Snapshot, use_motifs: bool, families: str = "all") -> np.ndarray:
     if not use_motifs:
         return snapshot.edge_basic
-    return np.hstack(
-        [
-            snapshot.edge_basic,
-            snapshot.edge_motif,
-            snapshot.node_motif[snapshot.src],
-            snapshot.node_motif[snapshot.dst],
-        ]
-    )
+    edge_motif, node_motif = motif_blocks(snapshot, families)
+    return np.hstack([snapshot.edge_basic, edge_motif, node_motif[snapshot.src], node_motif[snapshot.dst]])
 
 
-def prepare_inputs(snapshot: Snapshot, spec: ModelSpec, excluded_scenario: int | None) -> ModelInputs:
+def prepare_inputs(
+    snapshot: Snapshot,
+    spec: ModelSpec,
+    excluded_scenario: int | None,
+    unlabel_legitimate_cycles: bool = False,
+) -> ModelInputs:
+    """Builds tensors for one split.
+
+    `excluded_scenario` removes a typology from the loss and from model selection.
+    `unlabel_legitimate_cycles` also removes legitimate edges that lie on a temporal cycle, so the
+    labels carry no statement that cycles are innocent; it exists for the held-out cycle ablation.
+    """
     if spec.graph:
-        edge = snapshot.edge_basic if not spec.use_motifs else np.hstack([snapshot.edge_basic, snapshot.edge_motif])
-        node = snapshot.node_basic if not spec.use_motifs else np.hstack([snapshot.node_basic, snapshot.node_motif])
+        edge_motif, node_motif = motif_blocks(snapshot, spec.motif_families)
+        edge = snapshot.edge_basic if not spec.use_motifs else np.hstack([snapshot.edge_basic, edge_motif])
+        node = snapshot.node_basic if not spec.use_motifs else np.hstack([snapshot.node_basic, node_motif])
     else:
-        edge = tabular_matrix(snapshot, spec.use_motifs)
+        edge = tabular_matrix(snapshot, spec.use_motifs, spec.motif_families)
         node = np.zeros((0, 0), dtype=np.float32)
     selectable = np.ones(len(snapshot.scored), dtype=bool)
     if excluded_scenario is not None:
-        selectable = snapshot.scenario != excluded_scenario
+        selectable &= snapshot.scenario != excluded_scenario
+    if unlabel_legitimate_cycles:
+        selectable &= ~((snapshot.labels < 0.5) & snapshot.on_cycle)
     return ModelInputs(
         edge=torch.from_numpy(edge),
         node=torch.from_numpy(node),

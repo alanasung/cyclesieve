@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from cyclesieve.features import FeatureScalers, SplitPlan, build_snapshot, extract_motifs, scale_snapshot
+from cyclesieve.features import CYCLE_COLUMNS, FeatureScalers, SplitPlan, build_snapshot, extract_motifs, scale_snapshot
 from cyclesieve.generator import TYPOLOGY_ID, WorldConfig, generate_world
-from cyclesieve.training import MODEL_SPECS, prepare_inputs
+from cyclesieve.training import MODEL_SPECS, ModelSpec, prepare_inputs
 
 FEATURE_FIELDS = ("edge_basic", "edge_motif", "node_basic", "node_motif")
 
@@ -93,6 +93,41 @@ class LeakageTest(unittest.TestCase):
                 inputs = prepare_inputs(snapshot, spec, held_out)
                 selectable_scenarios = snapshot.scenario[inputs.selectable.numpy()]
                 self.assertFalse(np.any(selectable_scenarios == held_out))
+
+    def test_unlabeling_legitimate_cycles_removes_exactly_those_rows(self):
+        snapshot = self.snapshots["train"]
+        legit_on_cycle = (snapshot.labels < 0.5) & snapshot.on_cycle
+        self.assertGreater(int(legit_on_cycle.sum()), 0)
+        self.assertGreater(int((snapshot.on_cycle & (snapshot.labels > 0.5)).sum()), 0)
+        held_out = TYPOLOGY_ID["cycle"]
+        spec = ModelSpec("gnn+motifs", graph=True, use_motifs=True)
+        masked = prepare_inputs(snapshot, spec, held_out).selectable.numpy()
+        unlabeled = prepare_inputs(snapshot, spec, held_out, unlabel_legitimate_cycles=True).selectable.numpy()
+        np.testing.assert_array_equal(unlabeled, masked & ~legit_on_cycle)
+
+    def test_on_cycle_marks_edges_with_a_nonzero_cycle_count(self):
+        snapshot = self.snapshots["train"]
+        counts = np.expm1(snapshot.edge_motif[snapshot.scored, :CYCLE_COLUMNS]).round()
+        np.testing.assert_array_equal(snapshot.on_cycle, counts.sum(axis=1) > 0)
+
+    def test_motif_family_selection_keeps_the_requested_columns(self):
+        snapshot = self.snapshots["train"]
+        motif_edge = snapshot.edge_motif.shape[1]
+        motif_node = snapshot.node_motif.shape[1]
+        for graph in (False, True):
+            full = prepare_inputs(snapshot, ModelSpec("full", graph, True), None)
+            star = prepare_inputs(snapshot, ModelSpec("star", graph, True, motif_families="no_cycles"), None)
+            cycles = prepare_inputs(snapshot, ModelSpec("cycles", graph, True, motif_families="cycles_only"), None)
+            # The tabular matrix repeats node columns for both endpoints.
+            removed = CYCLE_COLUMNS if graph else 3 * CYCLE_COLUMNS
+            self.assertEqual(full.edge.shape[1] - star.edge.shape[1], removed)
+            kept = CYCLE_COLUMNS if graph else 3 * CYCLE_COLUMNS
+            self.assertEqual(cycles.edge.shape[1], full.edge.shape[1] - (motif_edge + (0 if graph else 2 * motif_node)) + kept)
+            if graph:
+                np.testing.assert_array_equal(star.edge[:, -(motif_edge - CYCLE_COLUMNS) :].numpy(), snapshot.edge_motif[:, CYCLE_COLUMNS:])
+                np.testing.assert_array_equal(cycles.node[:, -CYCLE_COLUMNS:].numpy(), snapshot.node_motif[:, :CYCLE_COLUMNS])
+        with self.assertRaises(ValueError):
+            ModelSpec("bad", True, True, motif_families="fans")
 
 
 if __name__ == "__main__":

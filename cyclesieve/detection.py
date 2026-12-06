@@ -1,14 +1,17 @@
-"""Detection experiment: four feature/model combinations, a deeper GNN, and held-out typologies."""
+"""Detection experiment: four feature/model combinations, a deeper GNN, held-out typologies,
+an ablation of the held-out cycle result, and a second world generator."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import torch
 
+from .adversarial import ADVERSARIAL_TYPOLOGY_ID, generate_adversarial_world
 from .features import (
+    CYCLE_COLUMNS,
     MAX_CYCLE_LENGTH,
     MOTIF_WINDOW_SECONDS,
     TRAIN_FRACTION,
@@ -19,7 +22,7 @@ from .features import (
     extract_motifs,
     scale_snapshot,
 )
-from .generator import LEGITIMATE, TYPOLOGIES, TYPOLOGY_ID, WorldConfig, generate_world
+from .generator import LEGITIMATE, TYPOLOGY_ID, WorldConfig, generate_world
 from .metrics import (
     average_precision,
     classification_at_threshold,
@@ -34,6 +37,39 @@ TORCH_THREADS = 4
 HELD_OUT_TYPOLOGIES = ("cycle", "scatter_gather")
 HELD_OUT_MODELS = ("tabular", "gnn", "tabular+motifs", "gnn+motifs")
 
+GENERATORS = {
+    "planted": (generate_world, TYPOLOGY_ID),
+    "adversarial": (generate_adversarial_world, ADVERSARIAL_TYPOLOGY_ID),
+}
+
+
+@dataclass(frozen=True)
+class CycleAblation:
+    """A variant trained with the cycle typology held out, to locate the cause of its AUPRC drop."""
+
+    name: str
+    spec: ModelSpec
+    unlabel_legitimate_cycles: bool = False
+
+
+# Hypothesis under test: with cycles held out, every labeled training edge on a cycle is
+# legitimate, so motif models learn that cycle counts indicate innocence. If so, removing the
+# cycle columns, or removing the legitimate cycle edges from the labels, should undo the drop,
+# while cycle columns alone should reproduce it.
+CYCLE_ABLATIONS = tuple(
+    ablation
+    for graph, prefix in ((False, "tabular"), (True, "gnn"))
+    for ablation in (
+        CycleAblation(f"{prefix}+motifs without cycle columns", ModelSpec(f"{prefix}+star", graph, True, motif_families="no_cycles")),
+        CycleAblation(f"{prefix}+cycle columns only", ModelSpec(f"{prefix}+cycles", graph, True, motif_families="cycles_only")),
+        CycleAblation(
+            f"{prefix}+motifs, legitimate cycle edges unlabeled",
+            ModelSpec(f"{prefix}+motifs", graph, True),
+            unlabel_legitimate_cycles=True,
+        ),
+    )
+)
+
 PAIRED_COMPARISONS = (
     ("tabular+motifs", "tabular"),
     ("gnn+motifs", "gnn"),
@@ -46,37 +82,47 @@ PAIRED_COMPARISONS = (
 
 @dataclass(frozen=True)
 class DetectionConfig:
+    generator: str
     seeds: tuple[int, ...]
     num_accounts: int
     background_edges: int
     num_days: int
     illicit_edge_rate: float
     held_out_typologies: tuple[str, ...]
+    cycle_ablation: bool
     train: TrainConfig
 
 
 FULL_DETECTION = DetectionConfig(
+    generator="planted",
     seeds=(11, 22, 33, 44, 55),
     num_accounts=12_000,
     background_edges=150_000,
     num_days=60,
     illicit_edge_rate=0.005,
     held_out_typologies=HELD_OUT_TYPOLOGIES,
+    cycle_ablation=True,
     train=TrainConfig(),
 )
 
 SMOKE_DETECTION = DetectionConfig(
+    generator="planted",
     seeds=(11, 22),
     num_accounts=2_500,
     background_edges=25_000,
     num_days=60,
     illicit_edge_rate=0.02,  # keeps enough positives for metrics in a world this small
     held_out_typologies=("cycle",),
+    cycle_ablation=True,
     train=TrainConfig(max_epochs_tabular=4, max_steps_gnn=9, evaluate_every_gnn=3, patience=2),
 )
 
+# Same seeds, sizes and training as the planted study; only the illicit patterns differ.
+FULL_ADVERSARIAL = replace(FULL_DETECTION, generator="adversarial", held_out_typologies=(), cycle_ablation=False)
+SMOKE_ADVERSARIAL = replace(SMOKE_DETECTION, generator="adversarial", held_out_typologies=(), cycle_ablation=False)
 
-def _evaluate(labels, scenario, test_scores, val_labels, val_scores, val_selectable) -> dict:
+
+def _evaluate(labels, scenario, test_scores, val_labels, val_scores, val_selectable, typology_ids: dict[str, int]) -> dict:
     threshold = threshold_for_precision(val_labels[val_selectable], val_scores[val_selectable], TARGET_PRECISION)
     at_threshold = classification_at_threshold(labels, test_scores, threshold)
     result = {
@@ -86,17 +132,24 @@ def _evaluate(labels, scenario, test_scores, val_labels, val_scores, val_selecta
         "test_recall_at_threshold": at_threshold["recall"],
     }
     per_typology = {}
-    for name in TYPOLOGIES:
-        rows = (scenario == TYPOLOGY_ID[name]) | (labels < 0.5)
-        if np.any(scenario[rows] == TYPOLOGY_ID[name]):
+    for name, typology in typology_ids.items():
+        rows = (scenario == typology) | (labels < 0.5)
+        if np.any(scenario[rows] == typology):
             per_typology[name] = average_precision(labels[rows], test_scores[rows])
     result["per_typology_auprc"] = per_typology
     return result
 
 
-def _run_model(spec: ModelSpec, snapshots, config: DetectionConfig, seed: int, held_out: int | None) -> dict:
-    train_inputs = prepare_inputs(snapshots["train"], spec, held_out)
-    val_inputs = prepare_inputs(snapshots["val"], spec, held_out)
+def _run_model(
+    spec: ModelSpec,
+    snapshots,
+    config: DetectionConfig,
+    seed: int,
+    held_out: int | None,
+    unlabel_legitimate_cycles: bool = False,
+) -> dict:
+    train_inputs = prepare_inputs(snapshots["train"], spec, held_out, unlabel_legitimate_cycles)
+    val_inputs = prepare_inputs(snapshots["val"], spec, held_out, unlabel_legitimate_cycles)
     test_inputs = prepare_inputs(snapshots["test"], spec, None)
     model, train_seconds = train_model(spec, train_inputs, val_inputs, config.train, seed)
 
@@ -120,6 +173,7 @@ def _run_model(spec: ModelSpec, snapshots, config: DetectionConfig, seed: int, h
         snapshots["val"].labels,
         val_scores,
         val_inputs.selectable.numpy(),
+        GENERATORS[config.generator][1],
     )
     result["train_seconds"] = train_seconds
     return result
@@ -133,11 +187,13 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
     torch.set_num_threads(TORCH_THREADS)
     runs: dict[str, list[dict]] = {spec.name: [] for spec in MODEL_SPECS}
     held_out_runs = {name: {model: [] for model in HELD_OUT_MODELS} for name in config.held_out_typologies}
+    ablation_runs: dict[str, list[dict]] = {ablation.name: [] for ablation in CYCLE_ABLATIONS} if config.cycle_ablation else {}
     worlds = []
+    make_world, typology_ids = GENERATORS[config.generator]
 
     specs_by_name = {spec.name: spec for spec in MODEL_SPECS}
     for seed in config.seeds:
-        world = generate_world(
+        world = make_world(
             WorldConfig(
                 seed=seed,
                 num_accounts=config.num_accounts,
@@ -154,15 +210,22 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
 
         test = snapshots["test"]
         train = raw["train"]
-        on_cycle = train.edge_motif[train.scored, : MAX_CYCLE_LENGTH - 1].sum(axis=1) > 0
-        illicit_on_cycle = on_cycle & (train.labels > 0.5)
+        illicit = train.labels > 0.5
+        illicit_on_cycle = train.on_cycle & illicit
+        # Raw counts are unscaled log1p values, so a positive entry means a nonzero count.
+        on_scatter_gather = train.edge_motif[train.scored, CYCLE_COLUMNS + 4 : CYCLE_COLUMNS + 6].sum(axis=1) > 0
         worlds.append(
             {
-                "train_cycle_edges": int(on_cycle.sum()),
+                "train_cycle_edges": int(train.on_cycle.sum()),
                 "train_cycle_edges_illicit": int(illicit_on_cycle.sum()),
                 "train_cycle_edges_illicit_without_cycle_typology": int(
                     (illicit_on_cycle & (train.scenario != TYPOLOGY_ID["cycle"])).sum()
                 ),
+                "train_illicit_edges": int(illicit.sum()),
+                "train_illicit_on_cycle": int(illicit_on_cycle.sum()),
+                "train_illicit_on_scatter_gather": int((on_scatter_gather & illicit).sum()),
+                "train_legitimate_on_cycle_rate": float(train.on_cycle[~illicit].mean()),
+                "train_legitimate_on_scatter_gather_rate": float(on_scatter_gather[~illicit].mean()),
                 "seed": seed,
                 "num_edges": world.num_edges,
                 "num_accounts": world.num_accounts,
@@ -187,8 +250,16 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
                 held_out_runs[typology][name].append(result)
                 log(f"seed {seed} held-out {typology} {name}: AUPRC {result['auprc']:.3f}")
 
+        for ablation in CYCLE_ABLATIONS if config.cycle_ablation else ():
+            result = _run_model(
+                ablation.spec, snapshots, config, seed, TYPOLOGY_ID["cycle"], ablation.unlabel_legitimate_cycles
+            )
+            ablation_runs[ablation.name].append(result)
+            log(f"seed {seed} held-out cycle ablation {ablation.name}: AUPRC {result['auprc']:.3f}")
+
     return {
         "config": {
+            "generator": config.generator,
             "seeds": list(config.seeds),
             "num_accounts": config.num_accounts,
             "background_edges": config.background_edges,
@@ -212,8 +283,30 @@ def run_detection(config: DetectionConfig, workdir: Path, log) -> dict:
             }
             for typology, models in held_out_runs.items()
         },
+        "cycle_ablation": _cycle_ablation_summary(held_out_runs.get("cycle", {}), ablation_runs),
         "per_seed": runs,
     }
+
+
+def _cycle_ablation_summary(held_out_cycle: dict[str, list[dict]], ablation_runs: dict[str, list[dict]]) -> dict:
+    """AUPRC on the held-out cycle typology for each variant, paired against the no-motif model."""
+    if not ablation_runs:
+        return {}
+    variants = []
+    for prefix in ("tabular", "gnn"):
+        names = [f"{prefix}+motifs"] + [a.name for a in CYCLE_ABLATIONS if a.name.startswith(prefix + "+")]
+        base = held_out_cycle[prefix]
+        for name in names:
+            rows = held_out_cycle[name] if name in held_out_cycle else ablation_runs[name]
+            variants.append(
+                {
+                    "variant": name,
+                    "baseline": prefix,
+                    "auprc": _summarize(rows, "auprc"),
+                    "minus_baseline": mean_confidence_interval([a["auprc"] - b["auprc"] for a, b in zip(rows, base)]),
+                }
+            )
+    return {"variants": variants, "per_seed": ablation_runs}
 
 
 def _summarize_model(rows: list[dict]) -> dict:

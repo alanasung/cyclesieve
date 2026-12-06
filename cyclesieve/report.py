@@ -172,6 +172,21 @@ def _detection_section(detection: dict) -> str:
         ],
     )
 
+    sections = [
+        context,
+        "**Detection on the test period.**\n\n" + main,
+        "**Paired differences within each seed.**\n\n" + paired,
+        "**AUPRC by typology** (each typology against legitimate traffic).\n\n" + per_typology,
+    ]
+    if detection["held_out"]:
+        sections.append(_held_out_section(detection))
+    if detection.get("cycle_ablation"):
+        sections.append(_cycle_ablation_section(detection["cycle_ablation"]))
+    return "\n\n".join(sections)
+
+
+def _held_out_section(detection: dict) -> str:
+    worlds = detection["worlds"]
     held_rows = []
     for typology, block in detection["held_out"].items():
         held_rows.append(
@@ -204,10 +219,6 @@ def _detection_section(detection: dict) -> str:
 
     return "\n\n".join(
         [
-            context,
-            "**Detection on the test period.**\n\n" + main,
-            "**Paired differences within each seed.**\n\n" + paired,
-            "**AUPRC by typology** (each typology against legitimate traffic).\n\n" + per_typology,
             "**Held-out typology.** Edges of the typology are removed from the training loss and from "
             "validation model selection. AUPRC ranks that typology against legitimate test traffic.\n\n" + held_out,
             held_paired,
@@ -216,13 +227,64 @@ def _detection_section(detection: dict) -> str:
     )
 
 
+def _cycle_ablation_section(ablation: dict) -> str:
+    rows = [
+        [
+            row["variant"],
+            _interval(row["auprc"]),
+            f"{row['minus_baseline']['mean']:+.3f} ± {row['minus_baseline']['ci95_half_width']:.3f}",
+            "yes" if abs(row["minus_baseline"]["mean"]) > row["minus_baseline"]["ci95_half_width"] else "no",
+        ]
+        for row in ablation["variants"]
+    ]
+    return (
+        "**Held-out cycle ablation.** Every variant is trained with the cycle typology held out and "
+        "scored on it as above; differences are paired within seed against the same model family "
+        "without motifs. \"Legitimate cycle edges unlabeled\" also removes legitimate training and "
+        "validation edges that lie on a temporal cycle from the loss and from model selection.\n\n"
+        + _table(["Variant", "AUPRC", "Minus no-motif model", "Interval excludes 0"], rows)
+    )
+
+
+def _coverage_section(planted: dict, adversarial: dict) -> str:
+    rows = []
+    for label, detection in (("planted (generator.py)", planted), ("adversarial (adversarial.py)", adversarial)):
+        worlds = detection["worlds"]
+        illicit = sum(w["train_illicit_edges"] for w in worlds)
+        rows.append(
+            [
+                label,
+                f"{illicit:,}",
+                f"{sum(w['train_illicit_on_cycle'] for w in worlds) / illicit:.1%}",
+                f"{sum(w['train_illicit_on_scatter_gather'] for w in worlds) / illicit:.1%}",
+                f"{sum(w['train_legitimate_on_cycle_rate'] for w in worlds) / len(worlds):.1%}",
+                f"{sum(w['train_legitimate_on_scatter_gather_rate'] for w in worlds) / len(worlds):.1%}",
+            ]
+        )
+    return (
+        "**How often illicit edges match a counted motif** (training snapshots, pooled over seeds; "
+        "scatter-gather means a nonzero sg_scatter or sg_gather count).\n\n"
+        + _table(
+            ["Generator", "Illicit edges", "Illicit on a cycle", "Illicit in scatter-gather", "Legitimate on a cycle", "Legitimate in scatter-gather"],
+            rows,
+        )
+    )
+
+
 def render_results_markdown(results: dict) -> str:
     return "\n\n".join(
         [
             "### Kernel performance",
             _performance_section(results["benchmark"]),
-            "### Detection",
+            "### Detection on planted typologies",
             _detection_section(results["detection"]),
+            "### Detection on the adversarial generator",
+            "Same seeds, world sizes, legitimate traffic, splits and training as above. The illicit "
+            "edges come from `cyclesieve/adversarial.py`: a hop-by-hop money-movement process with "
+            "heavy-tailed delays, forwarding before receipt, off-ledger legs and reuse of existing "
+            "relationships, specified without reference to the motif definitions.",
+            _detection_section(results["adversarial_detection"]),
+            _coverage_section(results["detection"], results["adversarial_detection"]),
             f"Complete pipeline wall time for this run: {results['pipeline_seconds'] / 60:.1f} minutes "
             "(benchmarks and detection; excludes environment setup, compilation and tests).",
         ]

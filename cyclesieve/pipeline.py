@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .benchmark import FULL_BENCHMARK, SMOKE_BENCHMARK, run_benchmarks
-from .detection import FULL_DETECTION, SMOKE_DETECTION, run_detection
+from .detection import FULL_ADVERSARIAL, FULL_DETECTION, SMOKE_ADVERSARIAL, SMOKE_DETECTION, run_detection
 from .kernel import REPO_ROOT
 from .report import render_results_markdown, strong_scaling_svg, update_readme
 
@@ -35,14 +35,17 @@ def main() -> None:
     benchmark = run_benchmarks(SMOKE_BENCHMARK if smoke else FULL_BENCHMARK, workdir, _log)
     _log(f"detection ({mode})")
     detection = run_detection(SMOKE_DETECTION if smoke else FULL_DETECTION, workdir, _log)
+    _log(f"detection on the adversarial generator ({mode})")
+    adversarial = run_detection(SMOKE_ADVERSARIAL if smoke else FULL_ADVERSARIAL, workdir, _log)
     shutil.rmtree(workdir, ignore_errors=True)
 
     results = {
         "mode": mode,
-        "data_notice": "All transactions are synthetic, produced by cyclesieve/generator.py.",
+        "data_notice": "All transactions are synthetic, produced by cyclesieve/generator.py and cyclesieve/adversarial.py.",
         "pipeline_seconds": time.perf_counter() - start,
         "benchmark": benchmark,
         "detection": detection,
+        "adversarial_detection": adversarial,
     }
     (output_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     (output_dir / "strong_scaling.svg").write_text(strong_scaling_svg(benchmark["strong_scaling"]["points"]))

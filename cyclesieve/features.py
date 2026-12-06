@@ -31,6 +31,8 @@ TRAIN_FRACTION = 0.6
 VAL_FRACTION = 0.8
 MOTIF_WINDOW_SECONDS = 3 * SECONDS_PER_DAY
 MAX_CYCLE_LENGTH = 6
+# The kernel writes cycle_2 .. cycle_MAX first in both the edge and the node column blocks.
+CYCLE_COLUMNS = MAX_CYCLE_LENGTH - 1
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ class Snapshot:
     scored: np.ndarray  # indices into the snapshot's edge rows
     labels: np.ndarray  # aligned with `scored`
     scenario: np.ndarray  # aligned with `scored`
+    on_cycle: np.ndarray  # aligned with `scored`: the edge lies on at least one temporal cycle
 
 
 def _one_hot(values: np.ndarray, classes: int) -> np.ndarray:
@@ -139,16 +142,18 @@ def build_snapshot(world: World, plan: SplitPlan, split: str, motifs: MotifMatri
     node_stats = _node_statistics(world, active)
     node_basic = np.hstack([node_stats, _one_hot(world.account_kind, NUM_ACCOUNT_KINDS)])
     scored = np.flatnonzero(world.time[active] > plan.scored_after(split))
+    edge_counts = motifs.edge[active]
     return Snapshot(
         src=world.src[active].astype(np.int64),
         dst=world.dst[active].astype(np.int64),
         edge_basic=_edge_basic_features(world, active, node_stats),
-        edge_motif=np.log1p(motifs.edge[active].astype(np.float64)).astype(np.float32),
+        edge_motif=np.log1p(edge_counts.astype(np.float64)).astype(np.float32),
         node_basic=node_basic,
         node_motif=np.log1p(motifs.node.astype(np.float64)).astype(np.float32),
         scored=scored,
         labels=world.is_illicit[active][scored].astype(np.float32),
         scenario=world.scenario[active][scored],
+        on_cycle=edge_counts[scored, :CYCLE_COLUMNS].sum(axis=1) > 0,
     )
 
 
@@ -218,4 +223,5 @@ def scale_snapshot(snapshot: Snapshot, scalers: FeatureScalers) -> Snapshot:
         scored=snapshot.scored,
         labels=snapshot.labels,
         scenario=snapshot.scenario,
+        on_cycle=snapshot.on_cycle,
     )
