@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: make test (${{ matrix.cxx }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    env:
+      # CPU-only PyTorch wheels; numpy and networkx still come from PyPI.
+      PIP_INDEX_URL: https://download.pytorch.org/whl/cpu
+      PIP_EXTRA_INDEX_URL: https://pypi.org/simple
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Allow ThreadSanitizer to map its shadow memory
+        # Recent runner kernels randomize mmap with more bits than TSan supports.
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Show toolchain
+        run: |
+          ${{ matrix.cxx }} --version
+          python3 --version
+          nproc
+      - name: C++ and Python tests
+        run: make test CXX=${{ matrix.cxx }}
