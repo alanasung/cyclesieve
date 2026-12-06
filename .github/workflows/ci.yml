@@ -29,5 +29,7 @@ jobs:
           ${{ matrix.cxx }} --version
           python3 --version
           nproc
+      - name: Build optimized binaries with warnings as errors
+        run: make build/cyclesieve build/test_motifs CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -O3 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -Werror"
       - name: C++ and Python tests
         run: make test CXX=${{ matrix.cxx }}
