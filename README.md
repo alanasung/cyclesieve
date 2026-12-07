@@ -3,8 +3,9 @@
 Time-respecting motif counts as a cheap alternative to deeper GNN message passing for detecting
 money-laundering patterns in transaction graphs.
 
-**All data in this repository is synthetic.** It comes from a seeded generator
-(`cyclesieve/generator.py`). No real transactions and no login-gated dataset are used.
+**All data in this repository is synthetic.** It comes from two seeded generators
+(`cyclesieve/generator.py` and `cyclesieve/adversarial.py`). No real transactions and no
+login-gated dataset are used.
 
 ## Problem
 
@@ -39,6 +40,20 @@ Python talks to the kernel through a documented binary file format (`cpp/src/bin
 fan-in, cycle, scatter-gather, gather-scatter, bipartite, stack, chain. Legitimate traffic contains
 look-alikes (payroll, savings rings, treasury sweeps, payment settlement, remittance agents).
 
+**Second generator.** Because one author designed both the planted typologies and the motif
+features, `cyclesieve/adversarial.py` re-specifies the illicit part as a money-movement process
+instead of shapes: layering through 2 to 6 hops with random splits and a final merge, round trips
+back to the origin, and structuring through sub-threshold deposits of which only some reach the
+collector. Hops wait a heavy-tailed delay (median 0.8 days, so many operations outlast the 3-day
+window), a quarter of hops forward before the funds arrive, a fifth of legs are off-ledger and
+missing from the graph, the next account is an existing counterparty of the sender with probability
+0.5, there is no mule pool, and payment formats and hours follow the legitimate distribution.
+Legitimate traffic is unchanged: for a given seed, both generators produce the same legitimate
+transactions (sender, receiver, time, amount), so only the illicit specification differs.
+The public IBM AML data (CDLA-Sharing-1.0) was considered first and not used: the download is
+behind a Kaggle login or an interactive Box folder, and its smallest transaction file holds about
+5 million rows, which is past this project's disk budget.
+
 **Evaluation.** Expanding temporal splits: each split's graph contains only edges up to its cutoff,
 and scalers are fit on training data alone. Models are (a) tabular MLP, (b) a directed GraphSAGE
 written directly in PyTorch, (c) tabular + motifs, (d) GraphSAGE + motifs, plus a 4-layer GraphSAGE
@@ -65,39 +80,39 @@ Tables between the markers are generated from `results/results.json` by `cyclesi
 
 ### Kernel performance
 
-Measured on Apple M4 (4 performance + 6 efficiency cores, 32.0 GiB RAM, 128-byte cache lines), macOS-15.7.9-arm64-arm-64bit-Mach-O, Apple clang version 14.0.3 (clang-1403.0.22.14.1), `-std=c++17 -O3 -DNDEBUG -pthread`, Python 3.14.6. 1-minute load average was 3.6 at the start of the benchmarks and 5.0 at the end.
+Measured on Apple M4 (4 performance + 6 efficiency cores, 32.0 GiB RAM, 128-byte cache lines), macOS-15.7.9-arm64-arm-64bit-Mach-O, Apple clang version 14.0.3 (clang-1403.0.22.14.1), `-std=c++17 -O3 -DNDEBUG -pthread`, Python 3.14.6. 1-minute load average was 3.2 at the start of the benchmarks and 13.9 at the end.
 
 **Single-thread comparison** (all motif families; times exclude file loading; kernel time includes building the CSR).
 
 | Baseline | Edges | Baseline time | Kernel time (1 thread) | Speedup | Baseline peak RSS | Kernel peak RSS | Identical output |
 |---|---|---|---|---|---|---|---|
-| NetworkX (Python) | 27,201 | 1.38 s | 0.0039 s | 351x | 72 MiB | 9 MiB | yes |
-| Naive C++ (sparse, 80,000 accounts) | 1,087,507 | 2.11 s | 0.263 s | 8.0x | 182 MiB | 231 MiB | yes |
-| Naive C++ (dense, 15,000 accounts) | 1,087,910 | 17.09 s | 1.181 s | 14.5x | 212 MiB | 231 MiB | yes |
+| NetworkX (Python) | 27,201 | 2.26 s | 0.0060 s | 378x | 66 MiB | 9 MiB | yes |
+| Naive C++ (sparse, 80,000 accounts) | 1,087,507 | 2.38 s | 0.380 s | 6.3x | 187 MiB | 236 MiB | yes |
+| Naive C++ (dense, 15,000 accounts) | 1,087,910 | 42.31 s | 1.082 s | 39.1x | 183 MiB | 226 MiB | yes |
 
 **Where the speedup comes from** (one thread, median of 3 runs, same worlds as the naive comparison).
 
 | Cumulative optimization | Cycle stage, sparse | Cycle stage, dense | All motifs, sparse | All motifs, dense |
 |---|---|---|---|---|
-| no optimizations | 0.062 s | 1.635 s | 0.271 s | 2.113 s |
-| + time-window binary search | 0.071 s | 1.429 s | 0.281 s | 1.913 s |
-| + backward pruning and trim | 0.054 s | 0.702 s | 0.261 s | 1.177 s |
-| + degree-ordered layout (full kernel) | 0.052 s | 0.678 s | 0.262 s | 1.146 s |
+| no optimizations | 0.072 s | 2.063 s | 0.303 s | 9.329 s |
+| + time-window binary search | 0.086 s | 1.533 s | 0.337 s | 2.123 s |
+| + backward pruning and trim | 0.080 s | 0.892 s | 0.392 s | 1.520 s |
+| + degree-ordered layout (full kernel) | 0.078 s | 0.731 s | 0.377 s | 1.247 s |
 
-**Strong scaling** on 4,357,358 edges and 60,000 accounts (fastest of 3 runs; serial CSR build of 0.09 s excluded from count time).
+**Strong scaling** on 4,357,358 edges and 60,000 accounts (fastest of 3 runs; serial CSR build of 0.12 s excluded from count time).
 
 | Threads | Count time (fastest run) | Speedup | Efficiency | Edges/s | Peak RSS |
 |---|---|---|---|---|---|
-| 1 | 7.72 s | 1.00x | 100% | 0.56 M | 954 MiB |
-| 2 | 4.01 s | 1.92x | 96% | 1.09 M | 959 MiB |
-| 4 | 2.40 s | 3.22x | 80% | 1.82 M | 962 MiB |
-| 6 | 2.05 s | 3.76x | 63% | 2.12 M | 967 MiB |
-| 8 | 1.89 s | 4.09x | 51% | 2.31 M | 971 MiB |
-| 10 | 1.77 s | 4.36x | 44% | 2.46 M | 973 MiB |
+| 1 | 15.41 s | 1.00x | 100% | 0.28 M | 954 MiB |
+| 2 | 10.57 s | 1.46x | 73% | 0.41 M | 971 MiB |
+| 4 | 4.35 s | 3.54x | 89% | 1.00 M | 965 MiB |
+| 6 | 3.39 s | 4.54x | 76% | 1.28 M | 972 MiB |
+| 8 | 3.17 s | 4.86x | 61% | 1.38 M | 978 MiB |
+| 10 | 4.29 s | 3.59x | 36% | 1.02 M | 977 MiB |
 
 ![Strong scaling](results/strong_scaling.svg)
 
-### Detection
+### Detection on planted typologies
 
 Synthetic data only. 5 independently generated worlds (one per seed), on average 163,284 edges with 0.48% illicit; the test period holds 160 illicit edges on average, so a random ranking scores AUPRC 0.0049. Intervals are 95% Student-t over seeds. F1 uses the threshold that reaches precision 0.50 on validation. Motif extraction for all three snapshots took 0.06 s per world on 4 threads, not included in training time.
 
@@ -105,11 +120,11 @@ Synthetic data only. 5 independently generated worlds (one per seed), on average
 
 | Model | AUPRC | F1 at precision target | Test precision | Test recall | Training time (s) |
 |---|---|---|---|---|---|
-| (a) Tabular, basic features | 0.207 ± 0.073 | 0.198 ± 0.087 | 0.449 ± 0.149 | 0.128 ± 0.060 | 1.1 ± 0.7 |
-| (b) GraphSAGE, 2 layers | 0.351 ± 0.075 | 0.345 ± 0.100 | 0.541 ± 0.126 | 0.266 ± 0.100 | 8.4 ± 2.3 |
-| (c) Tabular + motifs | 0.623 ± 0.047 | 0.585 ± 0.042 | 0.626 ± 0.101 | 0.562 ± 0.098 | 0.7 ± 0.3 |
-| (d) GraphSAGE + motifs | 0.666 ± 0.032 | 0.632 ± 0.048 | 0.754 ± 0.026 | 0.546 ± 0.067 | 8.5 ± 1.6 |
-| GraphSAGE, 4 layers, no motifs | 0.352 ± 0.068 | 0.352 ± 0.093 | 0.538 ± 0.104 | 0.269 ± 0.093 | 16.4 ± 2.2 |
+| (a) Tabular, basic features | 0.207 ± 0.073 | 0.198 ± 0.087 | 0.449 ± 0.149 | 0.128 ± 0.060 | 1.2 ± 1.4 |
+| (b) GraphSAGE, 2 layers | 0.353 ± 0.073 | 0.346 ± 0.100 | 0.544 ± 0.119 | 0.266 ± 0.100 | 8.8 ± 4.0 |
+| (c) Tabular + motifs | 0.623 ± 0.047 | 0.585 ± 0.042 | 0.626 ± 0.101 | 0.562 ± 0.098 | 1.1 ± 1.2 |
+| (d) GraphSAGE + motifs | 0.666 ± 0.032 | 0.633 ± 0.048 | 0.754 ± 0.027 | 0.547 ± 0.066 | 8.0 ± 3.1 |
+| GraphSAGE, 4 layers, no motifs | 0.356 ± 0.064 | 0.357 ± 0.087 | 0.532 ± 0.127 | 0.282 ± 0.096 | 17.7 ± 9.3 |
 
 **Paired differences within each seed.**
 
@@ -117,16 +132,16 @@ Synthetic data only. 5 independently generated worlds (one per seed), on average
 |---|---|---|---|
 | tabular+motifs minus tabular | AUPRC | +0.416 ± 0.093 | yes |
 | tabular+motifs minus tabular | F1 | +0.387 ± 0.098 | yes |
-| gnn+motifs minus gnn | AUPRC | +0.315 ± 0.049 | yes |
-| gnn+motifs minus gnn | F1 | +0.287 ± 0.059 | yes |
-| gnn minus tabular | AUPRC | +0.144 ± 0.136 | yes |
-| gnn minus tabular | F1 | +0.147 ± 0.143 | yes |
-| gnn_deep minus gnn | AUPRC | +0.001 ± 0.019 | no |
-| gnn_deep minus gnn | F1 | +0.006 ± 0.034 | no |
-| gnn+motifs minus gnn_deep | AUPRC | +0.314 ± 0.049 | yes |
-| gnn+motifs minus gnn_deep | F1 | +0.281 ± 0.059 | yes |
-| tabular+motifs minus gnn | AUPRC | +0.272 ± 0.071 | yes |
-| tabular+motifs minus gnn | F1 | +0.240 ± 0.092 | yes |
+| gnn+motifs minus gnn | AUPRC | +0.314 ± 0.048 | yes |
+| gnn+motifs minus gnn | F1 | +0.287 ± 0.058 | yes |
+| gnn minus tabular | AUPRC | +0.146 ± 0.133 | yes |
+| gnn minus tabular | F1 | +0.148 ± 0.142 | yes |
+| gnn_deep minus gnn | AUPRC | +0.003 ± 0.018 | no |
+| gnn_deep minus gnn | F1 | +0.011 ± 0.021 | no |
+| gnn+motifs minus gnn_deep | AUPRC | +0.311 ± 0.045 | yes |
+| gnn+motifs minus gnn_deep | F1 | +0.276 ± 0.048 | yes |
+| tabular+motifs minus gnn | AUPRC | +0.270 ± 0.071 | yes |
+| tabular+motifs minus gnn | F1 | +0.239 ± 0.092 | yes |
 
 **AUPRC by typology** (each typology against legitimate traffic).
 
@@ -137,7 +152,7 @@ Synthetic data only. 5 independently generated worlds (one per seed), on average
 | cycle | 0.21 ± 0.13 | 0.35 ± 0.06 | 0.29 ± 0.24 | 0.28 ± 0.17 |
 | fan_in | 0.12 ± 0.19 | 0.20 ± 0.29 | 0.09 ± 0.15 | 0.21 ± 0.20 |
 | fan_out | 0.01 ± 0.01 | 0.09 ± 0.09 | 0.06 ± 0.10 | 0.16 ± 0.18 |
-| gather_scatter | 0.05 ± 0.06 | 0.28 ± 0.19 | 0.31 ± 0.38 | 0.59 ± 0.30 |
+| gather_scatter | 0.05 ± 0.06 | 0.28 ± 0.19 | 0.31 ± 0.39 | 0.59 ± 0.30 |
 | scatter_gather | 0.04 ± 0.04 | 0.90 ± 0.11 | 0.05 ± 0.04 | 0.93 ± 0.07 |
 | stack | 0.05 ± 0.11 | 0.54 ± 0.17 | 0.05 ± 0.08 | 0.50 ± 0.28 |
 
@@ -145,19 +160,80 @@ Synthetic data only. 5 independently generated worlds (one per seed), on average
 
 | Held-out typology | (a) Tabular | (c) Tabular + motifs | (b) GraphSAGE | (d) GraphSAGE + motifs |
 |---|---|---|---|---|
-| cycle | 0.159 ± 0.095 | 0.071 ± 0.159 | 0.248 ± 0.211 | 0.069 ± 0.094 |
+| cycle | 0.159 ± 0.095 | 0.071 ± 0.159 | 0.249 ± 0.213 | 0.069 ± 0.094 |
 | scatter_gather | 0.035 ± 0.039 | 0.830 ± 0.154 | 0.053 ± 0.039 | 0.856 ± 0.107 |
 
 | Held-out typology | Comparison | AUPRC difference | Interval excludes 0 |
 |---|---|---|---|
 | cycle | tabular+motifs minus tabular | -0.088 ± 0.151 | no |
-| cycle | gnn+motifs minus gnn | -0.179 ± 0.150 | yes |
+| cycle | gnn+motifs minus gnn | -0.179 ± 0.152 | yes |
 | scatter_gather | tabular+motifs minus tabular | +0.795 ± 0.137 | yes |
 | scatter_gather | gnn+motifs minus gnn | +0.803 ± 0.100 | yes |
 
 Training edges lying on at least one temporal cycle, pooled over seeds: 39,845. Labeled illicit: 225 (0.6%). With the cycle typology held out: 0 (0.0%).
 
-Complete pipeline wall time for this run: 8.5 minutes (benchmarks and detection; excludes environment setup, compilation and tests).
+**Held-out cycle ablation.** Every variant is trained with the cycle typology held out and scored on it as above; differences are paired within seed against the same model family without motifs. "Legitimate cycle edges unlabeled" also removes legitimate training and validation edges that lie on a temporal cycle from the loss and from model selection.
+
+| Variant | AUPRC | Minus no-motif model | Interval excludes 0 |
+|---|---|---|---|
+| tabular+motifs | 0.071 ± 0.159 | -0.088 ± 0.151 | no |
+| tabular+motifs without cycle columns | 0.188 ± 0.114 | +0.029 ± 0.091 | no |
+| tabular+cycle columns only | 0.039 ± 0.100 | -0.120 ± 0.099 | yes |
+| tabular+motifs, legitimate cycle edges unlabeled | 0.533 ± 0.174 | +0.373 ± 0.238 | yes |
+| gnn+motifs | 0.069 ± 0.094 | -0.179 ± 0.152 | yes |
+| gnn+motifs without cycle columns | 0.205 ± 0.129 | -0.044 ± 0.113 | no |
+| gnn+cycle columns only | 0.112 ± 0.174 | -0.137 ± 0.161 | no |
+| gnn+motifs, legitimate cycle edges unlabeled | 0.166 ± 0.210 | -0.083 ± 0.082 | yes |
+
+### Detection on the adversarial generator
+
+Same seeds, world sizes, legitimate traffic, splits and training as above. The illicit edges come from `cyclesieve/adversarial.py`: a hop-by-hop money-movement process with heavy-tailed delays, forwarding before receipt, off-ledger legs and reuse of existing relationships, specified without reference to the motif definitions.
+
+Synthetic data only. 5 independently generated worlds (one per seed), on average 163,252 edges with 0.46% illicit; the test period holds 169 illicit edges on average, so a random ranking scores AUPRC 0.0052. Intervals are 95% Student-t over seeds. F1 uses the threshold that reaches precision 0.50 on validation. Motif extraction for all three snapshots took 0.03 s per world on 4 threads, not included in training time.
+
+**Detection on the test period.**
+
+| Model | AUPRC | F1 at precision target | Test precision | Test recall | Training time (s) |
+|---|---|---|---|---|---|
+| (a) Tabular, basic features | 0.273 ± 0.066 | 0.337 ± 0.092 | 0.568 ± 0.086 | 0.248 ± 0.102 | 0.5 ± 0.2 |
+| (b) GraphSAGE, 2 layers | 0.226 ± 0.117 | 0.199 ± 0.139 | 0.642 ± 0.177 | 0.123 ± 0.094 | 5.6 ± 0.5 |
+| (c) Tabular + motifs | 0.328 ± 0.170 | 0.351 ± 0.139 | 0.590 ± 0.250 | 0.256 ± 0.112 | 0.5 ± 0.2 |
+| (d) GraphSAGE + motifs | 0.286 ± 0.145 | 0.168 ± 0.207 | 0.337 ± 0.444 | 0.114 ± 0.140 | 5.7 ± 1.0 |
+| GraphSAGE, 4 layers, no motifs | 0.231 ± 0.109 | 0.167 ± 0.153 | 0.551 ± 0.403 | 0.103 ± 0.099 | 10.7 ± 1.7 |
+
+**Paired differences within each seed.**
+
+| Comparison | Metric | Mean difference | Interval excludes 0 |
+|---|---|---|---|
+| tabular+motifs minus tabular | AUPRC | +0.055 ± 0.113 | no |
+| tabular+motifs minus tabular | F1 | +0.015 ± 0.105 | no |
+| gnn+motifs minus gnn | AUPRC | +0.060 ± 0.084 | no |
+| gnn+motifs minus gnn | F1 | -0.030 ± 0.097 | no |
+| gnn minus tabular | AUPRC | -0.047 ± 0.100 | no |
+| gnn minus tabular | F1 | -0.138 ± 0.180 | no |
+| gnn_deep minus gnn | AUPRC | +0.006 ± 0.019 | no |
+| gnn_deep minus gnn | F1 | -0.031 ± 0.038 | no |
+| gnn+motifs minus gnn_deep | AUPRC | +0.055 ± 0.075 | no |
+| gnn+motifs minus gnn_deep | F1 | +0.001 ± 0.073 | no |
+| tabular+motifs minus gnn | AUPRC | +0.102 ± 0.132 | no |
+| tabular+motifs minus gnn | F1 | +0.152 ± 0.191 | no |
+
+**AUPRC by typology** (each typology against legitimate traffic).
+
+| Typology | (a) Tabular, basic features | (c) Tabular + motifs | (b) GraphSAGE, 2 layers | (d) GraphSAGE + motifs |
+|---|---|---|---|---|
+| layering | 0.03 ± 0.02 | 0.05 ± 0.09 | 0.03 ± 0.04 | 0.04 ± 0.03 |
+| round_trip | 0.03 ± 0.05 | 0.09 ± 0.13 | 0.02 ± 0.02 | 0.09 ± 0.12 |
+| structuring | 0.52 ± 0.06 | 0.52 ± 0.26 | 0.35 ± 0.18 | 0.41 ± 0.25 |
+
+**How often illicit edges match a counted motif** (training snapshots, pooled over seeds; scatter-gather means a nonzero sg_scatter or sg_gather count).
+
+| Generator | Illicit edges | Illicit on a cycle | Illicit in scatter-gather | Legitimate on a cycle | Legitimate in scatter-gather |
+|---|---|---|---|---|---|
+| planted (generator.py) | 2,470 | 9.1% | 23.0% | 8.1% | 0.4% |
+| adversarial (adversarial.py) | 2,304 | 6.2% | 13.5% | 8.1% | 0.4% |
+
+Complete pipeline wall time for this run: 13.8 minutes (benchmarks and detection; excludes environment setup, compilation and tests).
 
 <!-- END GENERATED RESULTS -->
 
@@ -206,7 +282,10 @@ performance cores and 4.36x on all 10; the remaining 6 cores are slower efficien
   about 230 bytes per edge at the largest scale.
 - **Hub sensitivity.** Scatter-gather cost grows with the number of two-hop paths in the window, which
   is quadratic around extreme hubs. The generator caps any account at 0.5% of receiver popularity.
-- **Portability.** Tested only on macOS arm64 with Apple clang and Python 3.14. Linux and GCC are untested.
+- **Portability.** Benchmarks were measured only on macOS arm64 with Apple clang. `make test` (C++
+  oracle tests, ASan/UBSan, TSan and the Python tests, CPU-only PyTorch) also passes in GitHub
+  Actions on Ubuntu 26.04 with GCC 15.2 and Clang 21.1, where the optimized build is compiled with
+  `-Werror` (`.github/workflows/ci.yml`). No benchmark or detection run was made on Linux.
 
 ## Related work
 

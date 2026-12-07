@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" role="img" aria-labelledby="title desc">
 <title id="title">Strong scaling of the motif kernel</title>
-<desc id="desc">Measured speedup reaches 4.36 times at 10 threads, compared with ideal linear speedup.</desc>
+<desc id="desc">Measured speedup reaches 3.59 times at 10 threads, compared with ideal linear speedup.</desc>
 <style>
 svg { --surface: #fcfcfb; --ink: #0b0b0b; --muted: #52514e; --grid: #e4e3df; --series: #2a78d6; font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
 @media (prefers-color-scheme: dark) { svg { --surface: #1a1a19; --ink: #f0efec; --muted: #c3c2b7; --grid: #383835; --series: #3987e5; } }
@@ -17,10 +17,10 @@ svg { --surface: #fcfcfb; --ink: #0b0b0b; --muted: #52514e; --grid: #e4e3df; --s
 <line class="grid" x1="58" x2="522" y1="328.0" y2="328.0"/><text class="tick" x="48" y="332.0" text-anchor="end">1</text><line class="grid" x1="58" x2="522" y1="294.7" y2="294.7"/><text class="tick" x="48" y="298.7" text-anchor="end">2</text><line class="grid" x1="58" x2="522" y1="228.0" y2="228.0"/><text class="tick" x="48" y="232.0" text-anchor="end">4</text><line class="grid" x1="58" x2="522" y1="161.3" y2="161.3"/><text class="tick" x="48" y="165.3" text-anchor="end">6</text><line class="grid" x1="58" x2="522" y1="94.7" y2="94.7"/><text class="tick" x="48" y="98.7" text-anchor="end">8</text><line class="grid" x1="58" x2="522" y1="28.0" y2="28.0"/><text class="tick" x="48" y="32.0" text-anchor="end">10</text>
 <text class="tick" x="58.0" y="350" text-anchor="middle">1</text><text class="tick" x="109.6" y="350" text-anchor="middle">2</text><text class="tick" x="212.7" y="350" text-anchor="middle">4</text><text class="tick" x="315.8" y="350" text-anchor="middle">6</text><text class="tick" x="418.9" y="350" text-anchor="middle">8</text><text class="tick" x="522.0" y="350" text-anchor="middle">10</text>
 <line class="ideal" x1="58.0" y1="328.0" x2="522.0" y2="28.0"/>
-<path class="measured" d="M58.0,328.0 L109.6,297.2 L212.7,254.1 L315.8,235.9 L418.9,225.2 L522.0,216.1"/>
-<circle class="measured-dot" cx="58.0" cy="328.0" r="5"><title>1 threads: 1.00x speedup, 7.72 s</title></circle><circle class="measured-dot" cx="109.6" cy="297.2" r="5"><title>2 threads: 1.92x speedup, 4.01 s</title></circle><circle class="measured-dot" cx="212.7" cy="254.1" r="5"><title>4 threads: 3.22x speedup, 2.40 s</title></circle><circle class="measured-dot" cx="315.8" cy="235.9" r="5"><title>6 threads: 3.76x speedup, 2.05 s</title></circle><circle class="measured-dot" cx="418.9" cy="225.2" r="5"><title>8 threads: 4.09x speedup, 1.89 s</title></circle><circle class="measured-dot" cx="522.0" cy="216.1" r="5"><title>10 threads: 4.36x speedup, 1.77 s</title></circle>
+<path class="measured" d="M58.0,328.0 L109.6,312.7 L212.7,243.3 L315.8,209.9 L418.9,199.2 L522.0,241.6"/>
+<circle class="measured-dot" cx="58.0" cy="328.0" r="5"><title>1 threads: 1.00x speedup, 15.41 s</title></circle><circle class="measured-dot" cx="109.6" cy="312.7" r="5"><title>2 threads: 1.46x speedup, 10.57 s</title></circle><circle class="measured-dot" cx="212.7" cy="243.3" r="5"><title>4 threads: 3.54x speedup, 4.35 s</title></circle><circle class="measured-dot" cx="315.8" cy="209.9" r="5"><title>6 threads: 4.54x speedup, 3.39 s</title></circle><circle class="measured-dot" cx="418.9" cy="199.2" r="5"><title>8 threads: 4.86x speedup, 3.17 s</title></circle><circle class="measured-dot" cx="522.0" cy="241.6" r="5"><title>10 threads: 3.59x speedup, 4.29 s</title></circle>
 <text class="direct" x="532.0" y="32.0">Ideal</text>
-<text class="direct" x="532.0" y="220.1">Measured 4.4x</text>
+<text class="direct" x="532.0" y="245.6">Measured 3.6x</text>
 <text class="axis-label" x="290.0" y="368" text-anchor="middle">Threads</text>
 <text class="axis-label" transform="translate(16 178.0) rotate(-90)" text-anchor="middle">Speedup over one thread</text>
 </svg>
