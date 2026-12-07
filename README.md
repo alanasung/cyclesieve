@@ -69,8 +69,11 @@ make smoke      # small end-to-end run, writes results/smoke/
 make reproduce  # tests, benchmarks, detection study; rewrites results/ and the tables below
 ```
 
-From a clean checkout, `make reproduce` took 545 seconds on the machine described below, including
-environment setup. It needs about 1 GB of free disk space.
+The pipeline's own timer recorded 13.8 minutes for benchmarks and detection in the committed run
+(see the end of the results). End-to-end wall time for `make reproduce` was not measured cleanly in
+this round because the laptop slept during the run; the previous round, without the adversarial
+study and the ablation, took 545 seconds from a clean checkout including environment setup. It needs
+about 1 GB of free disk space.
 
 ## Results
 
@@ -239,36 +242,68 @@ Complete pipeline wall time for this run: 13.8 minutes (benchmarks and detection
 
 ## Analysis
 
-Numbers below refer to the committed `results/results.json`. Timings change between runs.
+Numbers below refer to the committed `results/results.json`. Timings change between runs. Detection
+results are seeded: tabular AUPRC matched the previous round to three decimals, and GraphSAGE AUPRC
+moved by at most 0.006 between two runs of this round (multithreaded training is not bit-reproducible).
 
-**Motif features helped, and most of the gain did not come from cycles.** Adding motifs raised AUPRC
-by 0.416 ± 0.093 for the tabular model and 0.315 ± 0.049 for GraphSAGE. By typology, the largest gain
-is scatter-gather (tabular 0.04 to 0.90). Cycle detection improved far less (tabular 0.21 to 0.35,
-GraphSAGE 0.29 to 0.28, with overlapping intervals). Cycles are weak evidence in this data: of 39,845
-training edges on a temporal cycle, 0.6% are illicit, because savings rings, treasury sweeps and
-ordinary replies also form cycles. No per-family feature ablation was run, so this attribution rests
-on the per-typology tables.
+**On the planted generator, motif features helped, mostly not through cycles.** Adding motifs raised
+AUPRC by 0.416 ± 0.093 for the tabular model and 0.314 ± 0.048 for GraphSAGE. By typology, the largest
+gain is scatter-gather (tabular 0.04 to 0.90). Cycle detection improved far less (tabular 0.21 to
+0.35, GraphSAGE 0.29 to 0.28, with overlapping intervals). Cycles are weak evidence in this data: of
+39,845 training edges on a temporal cycle, 0.6% are illicit, because savings rings, treasury sweeps
+and ordinary replies also form cycles.
+
+**On the adversarial generator, the motif gain mostly disappears.** With the illicit patterns
+re-specified as a noisy money-movement process, motifs changed AUPRC by +0.055 ± 0.113 (tabular) and
++0.060 ± 0.084 (GraphSAGE); neither interval excludes zero, against +0.416 and +0.314 on the planted
+data. Fewer illicit edges match a counted shape (6.2% on a cycle and 13.5% in a scatter-gather,
+against 9.1% and 23.0% for the planted generator), while legitimate traffic is identical. Layering
+and round trips were close to undetectable by every model (AUPRC 0.02 to 0.09). Structuring was the
+easiest typology (0.52 for the tabular model without motifs), probably because its sub-threshold
+amounts are visible to the basic features. GraphSAGE did not beat the tabular model here
+(-0.047 ± 0.100). The planted-data gains therefore depend on illicit flows having the exact shapes the
+kernel counts; this study cannot say how large the gain would be on real data.
 
 **Depth did not substitute for motifs.** Going from 2 to 4 GraphSAGE layers changed AUPRC by
-0.001 ± 0.019 and roughly doubled training time. Motif extraction took 0.06 s per world, and the
-tabular model with motifs (0.623) beat the 4-layer GraphSAGE without them (0.352).
+0.003 ± 0.018 on the planted data and 0.006 ± 0.019 on the adversarial data, and roughly doubled
+training time. Motif extraction took 0.06 s per world.
 
-**Motifs can hurt on an unseen typology.** With scatter-gather held out, motif models still reached
-AUPRC 0.83 to 0.86, against 0.04 to 0.05 without motifs. With cycles held out, motifs lowered AUPRC, by
-0.179 ± 0.150 for GraphSAGE; the tabular drop (0.088 ± 0.151) is not distinguishable from zero. A
-likely cause: once the cycle typology is masked, every training edge on a cycle is legitimate, so the
-model can learn that cycles indicate innocence. That mechanism is an inference and was not isolated.
+**Why motifs hurt on a held-out cycle typology.** With cycles held out, motifs lowered GraphSAGE AUPRC
+by 0.179 ± 0.152 (tabular: 0.088 ± 0.151, not distinguishable from zero). The hypothesis was that
+once the cycle typology is masked, every labeled training edge on a cycle is legitimate (0 of 39,845),
+so models learn that cycle counts indicate innocence. The ablation table tests this two ways:
 
-**Kernel performance depends on the workload.** Pruning roughly halves the cycle stage on the dense
-world and does little on the sparse one. Binary search gave no gain on the sparse world, and
-degree-ordered layout had almost no measurable effect on either. Scaling reaches 3.22x on the 4
-performance cores and 4.36x on all 10; the remaining 6 cores are slower efficiency cores.
+- *Which columns carry the harm.* Removing only the cycle columns removed the drop for both models
+  (tabular +0.029 ± 0.091, GraphSAGE -0.044 ± 0.113 relative to no motifs). Cycle columns alone
+  reproduced it for the tabular model (-0.120 ± 0.099); for GraphSAGE the cycle-only drop
+  (-0.137 ± 0.161) is similar in size but its interval includes zero.
+- *Whether the labels cause it.* Keeping all motif columns but removing legitimate cycle edges from
+  the loss and from model selection turned the tabular result from -0.088 into +0.373 ± 0.238
+  (AUPRC 0.071 to 0.533). For GraphSAGE it raised AUPRC from 0.069 to 0.166 but still left it below
+  the no-motif model (-0.083 ± 0.082).
+
+So the hypothesis is supported for the tabular model, where both interventions behave as predicted.
+For GraphSAGE the harm is again located in the cycle columns, but removing the innocent-cycle labels
+recovers only part of it. One untested explanation is that the GNN can also learn the association
+from cycle counts aggregated over neighbors of edges that remain labeled. Five seeds give wide
+intervals throughout this table.
+
+**Kernel performance.** The benchmarks in this round ran under worse conditions than the previous
+round: on battery, with the 1-minute load average rising from 3.2 to 13.9 because other jobs shared the
+machine, and the laptop entered sleep during the run. The same 4.36-million-edge graph took 15.41 s on
+one thread here against 7.72 s before, and 10 threads were slower than 8, so absolute times and the
+scaling curve from this run should not be quoted as the kernel's capability. Findings that held in
+both rounds: pruning roughly halves the dense cycle stage (1.533 s to 0.892 s here, 1.429 s to 0.702 s
+before), binary search did not help the sparse world, and outputs matched NetworkX and the naive C++
+baseline exactly. The only kernel change in this round is a bounds check that lets GCC prove an array
+index stays in range.
 
 ## Limitations
 
-- **Synthetic data, same author.** The generator and the motifs were designed together, and planted
-  typologies have the shapes the kernel counts. Expect real-world gains to be smaller. Nothing here
-  has been validated on real transactions.
+- **Synthetic data, same author.** The planted generator and the motifs were designed together. The
+  adversarial generator reduces that circularity but does not remove it: the same person wrote it,
+  it shares the legitimate traffic, and its parameters (delays, fronting and off-ledger rates) are
+  judgment calls. Nothing here has been validated on real transactions.
 - **Limited baselines.** The GNN is plain GraphSAGE, without port numbering, ego IDs or other
   multigraph extensions designed for this task. The tabular model is an MLP; gradient-boosted trees
   were not tried.
@@ -276,9 +311,10 @@ performance cores and 4.36x on all 10; the remaining 6 cores are slower efficien
   periodic review, not scoring a payment at the moment it occurs.
 - **Small samples.** There are 5 worlds with 75 to 222 illicit test edges each, so per-typology
   intervals are wide. Realized test precision also differs from the 0.50 validation target.
-- **Measurement conditions.** One laptop, not idle (load average 3.6 to 5.0), no thread pinning on a
-  heterogeneous CPU. CSR construction is serial and excluded from strong-scaling times.
-- **Memory.** The kernel used 231 MiB against 182 MiB for the naive baseline on the sparse world, and
+- **Measurement conditions.** One laptop, shared with other jobs (load average 3.2 to 13.9), on
+  battery, and asleep for part of the run; no thread pinning on a heterogeneous CPU. CSR construction
+  is serial and excluded from strong-scaling times.
+- **Memory.** The kernel used 236 MiB against 187 MiB for the naive baseline on the sparse world, and
   about 230 bytes per edge at the largest scale.
 - **Hub sensitivity.** Scatter-gather cost grows with the number of two-hop paths in the window, which
   is quadratic around extreme hubs. The generator caps any account at 0.5% of receiver popularity.
