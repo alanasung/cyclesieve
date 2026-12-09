@@ -5,3 +5,4 @@ __pycache__/
 .pip-tmp/
 results/smoke/
 .DS_Store
+data/
