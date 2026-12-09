@@ -22,8 +22,18 @@ def _mib(num_bytes: float) -> str:
     return f"{num_bytes / 2**20:,.0f} MiB"
 
 
-def _machine_section(machine: dict) -> str:
-    return (
+def idle_sentence(gate: dict | None) -> str:
+    if gate is None:
+        return "These timings were not gated on an idle machine."
+    if gate["idle_gate_passed"]:
+        return (f"Timing started after the idle check passed (1-minute load {gate['load_1min']:.2f}, "
+                f"under 2.0; AC power: {'yes' if gate['ac_power'] else 'unknown'}).")
+    return (f"The machine never became idle within {gate['waited_seconds'] / 60:.0f} minutes (1-minute load "
+            f"{gate['load_1min']:.2f}, AC power: {gate['ac_power']}), so these timings were taken under load.")
+
+
+def _machine_section(machine: dict, gate: dict | None) -> str:
+    return idle_sentence(gate) + " " + (
         f"Measured on {machine['cpu']} ({machine['performance_cores']} performance + "
         f"{machine['efficiency_cores']} efficiency cores, {machine['memory_gib']} GiB RAM, "
         f"{machine['cache_line_bytes']}-byte cache lines), {machine['os']}, {machine['compiler']}, "
@@ -96,7 +106,7 @@ def _performance_section(benchmark: dict) -> str:
     build = scaling["points"][0]["build_seconds_median"]
     return "\n\n".join(
         [
-            _machine_section(benchmark["machine"]),
+            _machine_section(benchmark["machine"], benchmark.get("idle_gate")),
             "**Single-thread comparison** (all motif families; times exclude file loading; kernel "
             "time includes building the CSR).\n\n" + baselines,
             f"**Where the speedup comes from** (one thread, median of "
@@ -285,8 +295,11 @@ def render_results_markdown(results: dict) -> str:
             "relationships, specified without reference to the motif definitions.",
             _detection_section(results["adversarial_detection"]),
             _coverage_section(results["detection"], results["adversarial_detection"]),
-            f"Complete pipeline wall time for this run: {results['pipeline_seconds'] / 60:.1f} minutes "
-            "(benchmarks and detection; excludes environment setup, compilation and tests).",
+            f"Complete pipeline wall time for the run that produced the detection results: "
+            f"{results['pipeline_seconds'] / 60:.1f} minutes (benchmarks and detection; excludes environment "
+            "setup, compilation and tests)."
+            + (" The kernel performance tables were re-measured afterwards with `--mode benchmarks`; "
+               "detection results are unchanged from that run." if "idle_gate" in results["benchmark"] else ""),
         ]
     )
 
@@ -354,3 +367,166 @@ svg {{ --surface: #fcfcfb; --ink: #0b0b0b; --muted: #52514e; --grid: #e4e3df; --
 <text class="axis-label" transform="translate(16 {top + plot_height / 2:.1f}) rotate(-90)" text-anchor="middle">Speedup over one thread</text>
 </svg>
 """
+
+
+# ---------------------------------------------------------------------------------------------
+# Elliptic study and aggregation benchmark, rendered from results/elliptic.json and
+# results/aggregation.json into their own marked README sections.
+
+ELLIPTIC_MARKERS = ("<!-- BEGIN ELLIPTIC RESULTS -->", "<!-- END ELLIPTIC RESULTS -->")
+AGGREGATION_MARKERS = ("<!-- BEGIN AGGREGATION RESULTS -->", "<!-- END AGGREGATION RESULTS -->")
+_ELLIPTIC_MODELS = (
+    ("logistic_regression", "Logistic regression"),
+    ("random_forest", "Random forest (50 trees)"),
+    ("mlp", "MLP"),
+    ("gcn", "GCN, 2 layers"),
+    ("sage", "Directed GraphSAGE, 2 layers"),
+)
+
+
+def _maybe_interval(summary: dict, digits: int = 3) -> str:
+    if summary["n"] < 2:
+        return f"{summary['mean']:.{digits}f}"
+    return _interval(summary, digits)
+
+
+def render_elliptic_markdown(results: dict) -> str:
+    data = results["dataset"]
+    config = results["config"]
+    intro = (
+        f"Real data: {data['nodes']:,} Bitcoin transactions and {data['edges']:,} payment edges from the "
+        f"Elliptic data set (Weber et al., 2019), downloaded from the PyTorch Geometric mirror without login. "
+        f"Training uses the labelled transactions of time steps {data['train_steps'][0]} to {data['train_steps'][1]} "
+        f"({data['train_illicit']:,} illicit, {data['train_licit']:,} licit); testing uses steps "
+        f"{data['test_steps'][0]} to {data['test_steps'][1]} ({data['test_illicit']:,} illicit, "
+        f"{data['test_licit']:,} licit). F1, precision and recall are for the illicit class at probability "
+        f"0.5, as in the paper. \"Local\" is the 93 per-transaction features; \"all\" adds the 72 features "
+        f"aggregated over one-hop neighbors; the time-step column is not a model input. Neural models train "
+        f"full-batch for {config['epochs']} epochs at learning rate {config['learning_rate']} with hidden size "
+        f"{config['hidden_dim']} and illicit class weight {config['illicit_weight']}, fixed before any test "
+        f"result was seen; intervals are 95% Student-t over {len(config['seeds'])} seeds (logistic regression "
+        f"is deterministic). Graph models aggregate through the C++ kernel."
+    )
+    rows = []
+    for key, label in _ELLIPTIC_MODELS:
+        for feature_set in ("local", "all"):
+            s = results["models"][f"{key}/{feature_set}"]
+            rows.append([
+                label, feature_set,
+                _maybe_interval(s["illicit_f1"]), _maybe_interval(s["illicit_precision"]),
+                _maybe_interval(s["illicit_recall"]), _maybe_interval(s["auprc"]),
+                _maybe_interval(s["f1_before_shutdown"]), _maybe_interval(s["f1_from_shutdown"]),
+                f"{s['seconds']['mean']:.1f}",
+            ])
+    main = _table(
+        ["Model", "Features", "Illicit F1", "Precision", "Recall", "AUPRC", "F1, steps 35-42", "F1, steps 43-49", "Train time (s)"],
+        rows,
+    )
+    counts = data["test_counts_by_step"]
+    step_rows = []
+    for step in sorted(counts, key=int):
+        step_rows.append([
+            step, f"{counts[step]['illicit']}",
+            *[f"{results['models'][f'{key}/all']['f1_by_step'][step]:.2f}" for key, _ in _ELLIPTIC_MODELS],
+        ])
+    by_step = _table(["Test step", "Illicit", *[label for _, label in _ELLIPTIC_MODELS]], step_rows)
+    checks = results["backend_check"]
+    check = " ".join(
+        f"{name.upper()} seed 0 on all features: illicit F1 {c['illicit_f1_csr']:.4f} through the C++ kernel and "
+        f"{c['illicit_f1_torch']:.4f} through `index_add_`; training took {c['train_seconds_csr']:.1f} s and "
+        f"{c['train_seconds_torch']:.1f} s."
+        for name, c in checks.items()
+    )
+    load = results["load_average_1min"]
+    return "\n\n".join([
+        intro,
+        main,
+        "**Illicit F1 by test step** (features: all; mean over seeds). The paper reports that models "
+        "stop detecting illicit transactions after a dark market shutdown around step 43.",
+        by_step,
+        f"**Same model, two aggregation backends.** {check} Training times in this section were not gated "
+        f"on an idle machine (1-minute load {load['start']:.1f} at the start, {load['end']:.1f} at the end).",
+    ])
+
+
+def _ms(seconds: float) -> str:
+    return f"{seconds * 1e3:,.1f} ms" if seconds < 10 else f"{seconds:,.2f} s"
+
+
+def render_aggregation_markdown(results: dict) -> str:
+    machine = results["machine"]
+    loads = [t["load_1min_after"] for g in results["graphs"] for t in g["timings"]]
+    intro = (
+        f"{idle_sentence(results['idle_gate'])} Highest 1-minute load seen after any measurement: "
+        f"{max(loads):.2f}. {machine['cpu']}, {machine['compiler']}, PyTorch {results['torch']}. Each time is the "
+        f"median of {results['repeats']} runs after one warm-up. All methods compute the same mean "
+        f"aggregation; outputs and gradients matched `index_add_` within rtol 1e-4 and atol 1e-5 on every graph "
+        f"and width (largest absolute difference "
+        f"{max(v[k] for g in results['graphs'] for d in g['correctness'].values() for v in d.values() for k in v):.1e})."
+    )
+    graphs = _table(
+        ["Graph", "Nodes", "Edges", "Max in-degree"],
+        [[g["name"], f"{g['nodes']:,}", f"{g['edges']:,}", f"{g['max_in_degree']:,}"] for g in results["graphs"]],
+    )
+    kernel = "csr kernel, tile 32"
+    rows = []
+    for g in results["graphs"]:
+        cells: dict = {}
+        for t in g["timings"]:
+            cells.setdefault((t["dim"], t["threads"], t["pass"]), {})[t["method"]] = t["median_seconds"]
+        for (dim, threads, pass_name), times in sorted(cells.items(), key=lambda kv: (kv[0][2], kv[0][0], kv[0][1])):
+            torch_times = {m: s for m, s in times.items() if not m.startswith("csr kernel")}
+            best = min(torch_times, key=torch_times.get)
+            rows.append([
+                g["name"], pass_name, str(dim), str(threads), _ms(times[kernel]), _ms(times[REFERENCE_METHOD]),
+                f"`{best}`, {_ms(torch_times[best])}", f"{torch_times[best] / times[kernel]:.2f}x",
+            ])
+    summary = _table(
+        ["Graph", "Pass", "Width", "Threads", "C++ kernel (tile 32)", "`index_add_`", "Fastest PyTorch path", "Kernel speedup over it"],
+        rows,
+    )
+    tile_rows = []
+    for g in results["graphs"]:
+        for dim in sorted({t["dim"] for t in g["timings"]}):
+            times = {t["method"]: t["median_seconds"] for t in g["timings"]
+                     if t["dim"] == dim and t["threads"] == 4 and t["pass"] == "forward"}
+            tile_rows.append([g["name"], str(dim), *[_ms(times[f"csr kernel, {v}"]) for v in ("untiled", "tile 32", "tile 64")]])
+    tiles = _table(["Graph", "Width", "Untiled", "Tile 32", "Tile 64"], tile_rows)
+    return "\n\n".join([
+        intro, graphs,
+        "**C++ kernel against PyTorch.** Speedup is the fastest PyTorch path's time divided by the kernel's; "
+        "below 1.00x means PyTorch was faster.",
+        summary,
+        "**Feature tiling** (forward, 4 threads).",
+        tiles,
+    ])
+
+
+REFERENCE_METHOD = "index_add_"
+
+
+def _replace_section(text: str, markers: tuple[str, str], body: str) -> str:
+    begin = text.index(markers[0]) + len(markers[0])
+    end = text.index(markers[1])
+    return text[:begin] + "\n\n" + body + "\n\n" + text[end:]
+
+
+def update_readme_sections(readme: Path, results_dir: Path) -> None:
+    """Re-renders every README section whose results file exists."""
+    import json
+
+    text = readme.read_text()
+    for name, markers, render in (
+        ("elliptic.json", ELLIPTIC_MARKERS, render_elliptic_markdown),
+        ("aggregation.json", AGGREGATION_MARKERS, render_aggregation_markdown),
+    ):
+        path = results_dir / name
+        if path.exists():
+            text = _replace_section(text, markers, render(json.loads(path.read_text())))
+    readme.write_text(text)
+
+
+if __name__ == "__main__":
+    from .kernel import REPO_ROOT
+
+    update_readme_sections(REPO_ROOT / "README.md", REPO_ROOT / "results")
