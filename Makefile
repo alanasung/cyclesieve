@@ -7,11 +7,15 @@ PYTHON := .venv/bin/python
 LIB_SOURCES := cpp/src/graph.cpp cpp/src/motifs.cpp cpp/src/naive.cpp
 APP_SOURCES := $(LIB_SOURCES) cpp/src/binary_io.cpp cpp/src/main.cpp
 TEST_SOURCES := $(LIB_SOURCES) cpp/tests/test_motifs.cpp
+AGG_SOURCES := cpp/src/aggregate.cpp
+AGG_TEST_SOURCES := $(AGG_SOURCES) cpp/tests/test_aggregate.cpp
 HEADERS := $(wildcard cpp/src/*.hpp)
+SHLIB_EXT := $(if $(filter Darwin,$(shell uname -s)),dylib,so)
+AGG_LIB := $(BUILD)/libcsaggregate.$(SHLIB_EXT)
 
-.PHONY: all venv test test-cpp test-py smoke reproduce clean
+.PHONY: all venv test test-cpp test-py smoke reproduce elliptic clean
 
-all: $(BUILD)/cyclesieve
+all: $(BUILD)/cyclesieve $(AGG_LIB)
 
 venv: .venv/.installed
 
@@ -23,6 +27,22 @@ venv: .venv/.installed
 $(BUILD)/cyclesieve: $(APP_SOURCES) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) -Icpp/src $(APP_SOURCES) -o $@
+
+$(AGG_LIB): $(AGG_SOURCES) cpp/src/aggregate_capi.cpp $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -fPIC -shared -Icpp/src $(AGG_SOURCES) cpp/src/aggregate_capi.cpp -o $@
+
+$(BUILD)/test_aggregate: $(AGG_TEST_SOURCES) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -UNDEBUG -Icpp/src $(AGG_TEST_SOURCES) -o $@
+
+$(BUILD)/test_aggregate_tsan: $(AGG_TEST_SOURCES) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(SANITIZE_FLAGS) -fsanitize=thread -Icpp/src $(AGG_TEST_SOURCES) -o $@
+
+$(BUILD)/test_aggregate_asan: $(AGG_TEST_SOURCES) $(HEADERS)
+	@mkdir -p $(BUILD)
+	$(CXX) $(SANITIZE_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Icpp/src $(AGG_TEST_SOURCES) -o $@
 
 $(BUILD)/test_motifs: $(TEST_SOURCES) $(HEADERS)
 	@mkdir -p $(BUILD)
@@ -36,12 +56,16 @@ $(BUILD)/test_motifs_asan: $(TEST_SOURCES) $(HEADERS)
 	@mkdir -p $(BUILD)
 	$(CXX) $(SANITIZE_FLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Icpp/src $(TEST_SOURCES) -o $@
 
-test-cpp: $(BUILD)/test_motifs $(BUILD)/test_motifs_tsan $(BUILD)/test_motifs_asan
+test-cpp: $(BUILD)/test_motifs $(BUILD)/test_motifs_tsan $(BUILD)/test_motifs_asan \
+          $(BUILD)/test_aggregate $(BUILD)/test_aggregate_tsan $(BUILD)/test_aggregate_asan
 	$(BUILD)/test_motifs
 	$(BUILD)/test_motifs_asan
 	TSAN_OPTIONS=halt_on_error=1 $(BUILD)/test_motifs_tsan
+	$(BUILD)/test_aggregate
+	$(BUILD)/test_aggregate_asan
+	TSAN_OPTIONS=halt_on_error=1 $(BUILD)/test_aggregate_tsan
 
-test-py: venv $(BUILD)/cyclesieve
+test-py: venv $(BUILD)/cyclesieve $(AGG_LIB)
 	$(PYTHON) -m unittest discover -s tests -v
 
 test: test-cpp test-py
