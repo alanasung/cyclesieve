@@ -1,11 +1,13 @@
 # cyclesieve
 
 Time-respecting motif counts as a cheap alternative to deeper GNN message passing for detecting
-money-laundering patterns in transaction graphs.
+money-laundering patterns in transaction graphs, a fused C++ neighbor-aggregation kernel for GNN
+layers, and a baseline study on the public Elliptic Bitcoin data.
 
-**All data in this repository is synthetic.** It comes from two seeded generators
-(`cyclesieve/generator.py` and `cyclesieve/adversarial.py`). No real transactions and no
-login-gated dataset are used.
+**Data.** The motif study uses two seeded synthetic generators (`cyclesieve/generator.py` and
+`cyclesieve/adversarial.py`). The Elliptic study uses real Bitcoin transactions (Weber et al.,
+2019), downloaded at run time from the PyTorch Geometric mirror without login. Its licence is
+CC BY-NC-ND 4.0, so the data is not in this repository (`data/` is gitignored); only metrics are.
 
 ## Problem
 
@@ -35,6 +37,22 @@ Exact definitions are at the top of `cpp/src/motifs.hpp`. The main engineering c
 - Dynamic chunking over a shared atomic cursor balances load; sliding windows replace hash maps.
 
 Python talks to the kernel through a documented binary file format (`cpp/src/binary_io.hpp`).
+
+**Aggregation kernel (`cpp/src/aggregate.cpp`).** GNN neighbor aggregation as a CSR sparse-times-dense
+product, `out[d] = scale[d] * sum over edges (s -> d) of w(s, d) * x[s]`, which covers mean, sum and GCN
+propagation. It is fused: each neighbor row is streamed into an accumulator, so no edges x width message
+tensor is written, and the mean's division is applied before the single store. Rows are destinations,
+so workers never share an output row and results do not depend on the thread count. The feature
+dimension is split into tiles of 16, 32 or 64 floats with a register-resident accumulator, and work
+items are ordered tile-major so all threads read the same column slice of x at the same time.
+`cyclesieve/aggregate.py` loads it with ctypes and wraps it in a `torch.autograd.Function`; the
+backward pass is the same kernel on the transposed matrix.
+
+**Elliptic study (`cyclesieve/elliptic.py`).** The paper's temporal split: train on the labelled
+transactions of time steps 1 to 34, test on steps 35 to 49. Models are logistic regression and a random
+forest (scikit-learn, the paper's settings), an MLP, a two-layer GCN and a directed GraphSAGE, the
+graph models aggregating through the C++ kernel. Hyperparameters are fixed in advance and the last
+epoch is evaluated.
 
 **Data.** Eight illicit typologies inspired by the public AMLSim and IBM AML descriptions: fan-out,
 fan-in, cycle, scatter-gather, gather-scatter, bipartite, stack, chain. Legitimate traffic contains
@@ -67,7 +85,14 @@ Requires `clang++` or `g++`, `make`, and Python 3.14 (CPU only). Dependencies in
 make test       # C++ oracle tests (also under ASan/UBSan and TSan) and Python tests
 make smoke      # small end-to-end run, writes results/smoke/
 make reproduce  # tests, benchmarks, detection study; rewrites results/ and the tables below
+make elliptic   # downloads Elliptic (153 MB) into data/, runs the study, rewrites its tables
+make aggregation-benchmark   # C++ kernel against PyTorch; waits for an idle machine
 ```
+
+Every timing run first waits (polling every 2 minutes, up to an hour) for a 1-minute load average under
+2.0 and, on laptops, AC power (`cyclesieve/idle.py`). If that never happens, the run proceeds and the
+tables say the timings were taken under load. `python -m cyclesieve.pipeline --mode benchmarks`
+re-times only the motif kernel.
 
 The pipeline's own timer recorded 13.8 minutes for benchmarks and detection in the committed run
 (see the end of the results). End-to-end wall time for `make reproduce` was not measured cleanly in
@@ -239,6 +264,54 @@ Synthetic data only. 5 independently generated worlds (one per seed), on average
 Complete pipeline wall time for this run: 13.8 minutes (benchmarks and detection; excludes environment setup, compilation and tests).
 
 <!-- END GENERATED RESULTS -->
+
+### Neighbor aggregation: C++ kernel against PyTorch
+
+<!-- BEGIN AGGREGATION RESULTS -->
+<!-- END AGGREGATION RESULTS -->
+
+### Elliptic Bitcoin data (real transactions)
+
+<!-- BEGIN ELLIPTIC RESULTS -->
+
+Real data: 203,769 Bitcoin transactions and 234,355 payment edges from the Elliptic data set (Weber et al., 2019), downloaded from the PyTorch Geometric mirror without login. Training uses the labelled transactions of time steps 1 to 34 (3,462 illicit, 26,432 licit); testing uses steps 35 to 49 (1,083 illicit, 15,587 licit). F1, precision and recall are for the illicit class at probability 0.5, as in the paper. "Local" is the 93 per-transaction features; "all" adds the 72 features aggregated over one-hop neighbors; the time-step column is not a model input. Neural models train full-batch for 200 epochs at learning rate 0.01 with hidden size 100 and illicit class weight 0.7, fixed before any test result was seen; intervals are 95% Student-t over 5 seeds (logistic regression is deterministic). Graph models aggregate through the C++ kernel.
+
+| Model | Features | Illicit F1 | Precision | Recall | AUPRC | F1, steps 35-42 | F1, steps 43-49 | Train time (s) |
+|---|---|---|---|---|---|---|---|---|
+| Logistic regression | local | 0.505 | 0.390 | 0.714 | 0.296 | 0.642 | 0.021 | 0.1 |
+| Logistic regression | all | 0.434 | 0.315 | 0.696 | 0.323 | 0.567 | 0.047 | 0.4 |
+| Random forest (50 trees) | local | 0.766 ± 0.010 | 0.842 ± 0.025 | 0.704 ± 0.003 | 0.768 ± 0.003 | 0.864 ± 0.008 | 0.031 ± 0.008 | 6.1 |
+| Random forest (50 trees) | all | 0.808 ± 0.007 | 0.919 ± 0.017 | 0.721 ± 0.003 | 0.779 ± 0.003 | 0.899 ± 0.009 | 0.030 ± 0.001 | 6.8 |
+| MLP | local | 0.496 ± 0.011 | 0.367 ± 0.014 | 0.767 ± 0.008 | 0.461 ± 0.009 | 0.672 ± 0.016 | 0.025 ± 0.005 | 14.2 |
+| MLP | all | 0.541 ± 0.044 | 0.614 ± 0.030 | 0.485 ± 0.056 | 0.469 ± 0.050 | 0.622 ± 0.049 | 0.013 ± 0.013 | 15.2 |
+| GCN, 2 layers | local | 0.470 ± 0.025 | 0.404 ± 0.052 | 0.566 ± 0.038 | 0.466 ± 0.034 | 0.608 ± 0.019 | 0.032 ± 0.009 | 23.0 |
+| GCN, 2 layers | all | 0.537 ± 0.022 | 0.674 ± 0.057 | 0.447 ± 0.032 | 0.536 ± 0.052 | 0.636 ± 0.022 | 0.011 ± 0.010 | 24.4 |
+| Directed GraphSAGE, 2 layers | local | 0.511 ± 0.058 | 0.449 ± 0.088 | 0.602 ± 0.048 | 0.424 ± 0.121 | 0.633 ± 0.058 | 0.040 ± 0.017 | 108.6 |
+| Directed GraphSAGE, 2 layers | all | 0.505 ± 0.019 | 0.512 ± 0.021 | 0.498 ± 0.022 | 0.465 ± 0.013 | 0.589 ± 0.021 | 0.022 ± 0.009 | 167.8 |
+
+**Illicit F1 by test step** (features: all; mean over seeds). The paper reports that models stop detecting illicit transactions after a dark market shutdown around step 43.
+
+| Test step | Illicit | Logistic regression | Random forest (50 trees) | MLP | GCN, 2 layers | Directed GraphSAGE, 2 layers |
+|---|---|---|---|---|---|---|
+| 35 | 182 | 0.70 | 0.96 | 0.86 | 0.84 | 0.77 |
+| 36 | 33 | 0.23 | 0.89 | 0.49 | 0.29 | 0.30 |
+| 37 | 40 | 0.46 | 0.76 | 0.56 | 0.54 | 0.45 |
+| 38 | 111 | 0.56 | 0.94 | 0.54 | 0.67 | 0.58 |
+| 39 | 81 | 0.50 | 0.93 | 0.37 | 0.45 | 0.42 |
+| 40 | 112 | 0.50 | 0.78 | 0.55 | 0.42 | 0.51 |
+| 41 | 116 | 0.52 | 0.95 | 0.49 | 0.56 | 0.48 |
+| 42 | 239 | 0.70 | 0.87 | 0.66 | 0.70 | 0.69 |
+| 43 | 24 | 0.02 | 0.00 | 0.01 | 0.00 | 0.02 |
+| 44 | 24 | 0.03 | 0.06 | 0.01 | 0.02 | 0.05 |
+| 45 | 5 | 0.01 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 46 | 2 | 0.04 | 0.27 | 0.45 | 0.00 | 0.00 |
+| 47 | 22 | 0.03 | 0.00 | 0.00 | 0.00 | 0.02 |
+| 48 | 36 | 0.33 | 0.00 | 0.00 | 0.01 | 0.03 |
+| 49 | 56 | 0.07 | 0.03 | 0.01 | 0.01 | 0.02 |
+
+**Same model, two aggregation backends.** GCN seed 0 on all features: illicit F1 0.5588 through the C++ kernel and 0.5465 through `index_add_`; training took 24.7 s and 110.0 s. SAGE seed 0 on all features: illicit F1 0.4860 through the C++ kernel and 0.4869 through `index_add_`; training took 113.1 s and 310.1 s. The F1 values differ slightly because the backends add floating-point numbers in different orders and training amplifies the rounding. The time ratio is not a clean measurement: the runs happened minutes apart, without the idle gate (1-minute load 10.7 at the start of the study, 18.2 at the end), partly on battery. The aggregation benchmark above is the controlled comparison.
+
+<!-- END ELLIPTIC RESULTS -->
 
 ## Analysis
 

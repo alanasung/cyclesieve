@@ -444,8 +444,11 @@ def render_elliptic_markdown(results: dict) -> str:
         "**Illicit F1 by test step** (features: all; mean over seeds). The paper reports that models "
         "stop detecting illicit transactions after a dark market shutdown around step 43.",
         by_step,
-        f"**Same model, two aggregation backends.** {check} Training times in this section were not gated "
-        f"on an idle machine (1-minute load {load['start']:.1f} at the start, {load['end']:.1f} at the end).",
+        f"**Same model, two aggregation backends.** {check} The F1 values differ slightly because the "
+        "backends add floating-point numbers in different orders and training amplifies the rounding. "
+        "The time ratio is not a clean measurement: the runs happened minutes apart, without the idle "
+        f"gate (1-minute load {load['start']:.1f} at the start of the study, {load['end']:.1f} at the end), "
+        "partly on battery. The aggregation benchmark above is the controlled comparison.",
     ])
 
 

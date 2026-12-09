@@ -13,7 +13,7 @@ HEADERS := $(wildcard cpp/src/*.hpp)
 SHLIB_EXT := $(if $(filter Darwin,$(shell uname -s)),dylib,so)
 AGG_LIB := $(BUILD)/libcsaggregate.$(SHLIB_EXT)
 
-.PHONY: all venv test test-cpp test-py smoke reproduce elliptic clean
+.PHONY: all venv test test-cpp test-py smoke reproduce elliptic aggregation-benchmark clean
 
 all: $(BUILD)/cyclesieve $(AGG_LIB)
 
@@ -75,6 +75,14 @@ smoke: venv $(BUILD)/cyclesieve
 
 reproduce: test
 	$(PYTHON) -m cyclesieve.pipeline --mode full
+
+elliptic: venv $(AGG_LIB)
+	$(PYTHON) -m cyclesieve.elliptic
+	$(PYTHON) -m cyclesieve.report
+
+aggregation-benchmark: venv $(AGG_LIB)
+	$(PYTHON) -m cyclesieve.aggregation_benchmark
+	$(PYTHON) -m cyclesieve.report
 
 clean:
 	rm -rf $(BUILD) .venv results/smoke
