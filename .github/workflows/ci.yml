@@ -30,6 +30,6 @@ jobs:
           python3 --version
           nproc
       - name: Build optimized binaries with warnings as errors
-        run: make build/cyclesieve build/test_motifs CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -O3 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -Werror"
+        run: make build/cyclesieve build/test_motifs build/test_aggregate build/libcsaggregate.so CXX=${{ matrix.cxx }} CXXFLAGS="-std=c++17 -O3 -DNDEBUG -pthread -Wall -Wextra -Wpedantic -Werror"
       - name: C++ and Python tests
         run: make test CXX=${{ matrix.cxx }}
